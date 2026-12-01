@@ -167,4 +167,3 @@ def test_plugin_page_route_avoids_the_reserved_ui_prefix():
 
     assert "/page" in tails
     assert not [tail for tail in tails if tail == "/ui" or tail.startswith("/ui/")]
-
