@@ -90,8 +90,47 @@ def test_load_returns_empty_when_archive_missing(tmp_path) -> None:
     assert GachaStore(tmp_path / "gacha.json").load() == []
 
 
-def test_load_rejects_corrupted_entry(tmp_path) -> None:
-    """坏条目上抛而不是返回空列表；空列表会让下一次合并覆盖整份存档。"""
+def test_load_skips_corrupted_entry(tmp_path) -> None:
+    """坏条目按条跳过；整份存档不再因为一条脏数据读写双死。"""
+
+    path = tmp_path / "gacha.json"
+    path.write_text(
+        json.dumps(
+            {"version": 1, "records": [{"game": "arknights"}, _record().model_dump()]}
+        ),
+        encoding="utf-8",
+    )
+
+    store = GachaStore(path)
+    assert [item.id for item in store.load()] == ["1"]
+
+
+def test_load_skips_unknown_field(tmp_path) -> None:
+    """多出来的字段让该条失效，但不牵连同档的其它记录。"""
+
+    path = tmp_path / "gacha.json"
+    payload = {**_record().model_dump(), "extra": "x"}
+    path.write_text(json.dumps({"version": 1, "records": [payload]}), encoding="utf-8")
+
+    store = GachaStore(path)
+    assert store.load() == []
+
+
+def test_load_backs_up_broken_json(tmp_path) -> None:
+    """JSON 语法坏档先留备份，再按空档继续，用户还能手工捞回原件。"""
+
+    path = tmp_path / "gacha.json"
+    path.write_text("{ not json", encoding="utf-8")
+
+    store = GachaStore(path)
+    assert store.load() == []
+    backups = list(tmp_path.glob("gacha.json.broken-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "{ not json"
+
+
+def test_merge_backs_up_before_dropping_bad_records(tmp_path) -> None:
+    """写回会抹掉坏记录，覆盖前必须留一份原件。"""
 
     path = tmp_path / "gacha.json"
     path.write_text(
@@ -99,26 +138,29 @@ def test_load_rejects_corrupted_entry(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="存档已损坏"):
-        GachaStore(path).load()
+    store = GachaStore(path)
+    assert store.merge([_record()]) == 1
+    backups = list(tmp_path.glob("gacha.json.broken-*"))
+    assert len(backups) == 1
+    assert [item.id for item in store.load()] == ["1"]
 
 
-def test_load_rejects_unknown_field(tmp_path) -> None:
-    """多出来的字段按模型约定报错，不静默接受半份数据。"""
-
-    path = tmp_path / "gacha.json"
-    payload = {**_record().model_dump(), "extra": "x"}
-    path.write_text(json.dumps({"version": 1, "records": [payload]}), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="存档已损坏"):
-        GachaStore(path).load()
-
-
-def test_load_rejects_broken_json(tmp_path) -> None:
-    """JSON 语法坏档也落到同一句文案，不把宿主的配置口吻抛给用户。"""
+def test_load_accepts_archive_without_version(tmp_path) -> None:
+    """更早的存档没写 version：按 v1 尽力读取，不因为缺字段整份拒绝。"""
 
     path = tmp_path / "gacha.json"
-    path.write_text("{ not json", encoding="utf-8")
+    path.write_text(json.dumps({"records": [_record().model_dump()]}), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="存档已损坏"):
-        GachaStore(path).load()
+    assert [item.id for item in GachaStore(path).load()] == ["1"]
+
+
+def test_load_rejects_newer_archive_and_keeps_backup(tmp_path) -> None:
+    """来自更新版本的存档不能按老模型读，更不能写回覆盖：拒绝并留原件。"""
+
+    path = tmp_path / "gacha.json"
+    path.write_text(json.dumps({"version": 99, "records": []}), encoding="utf-8")
+    store = GachaStore(path)
+
+    with pytest.raises(ValueError, match="更新版本"):
+        store.load()
+    assert list(tmp_path.glob("gacha.json.broken-*"))

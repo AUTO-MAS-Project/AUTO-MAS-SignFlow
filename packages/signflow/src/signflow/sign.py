@@ -1,28 +1,29 @@
-# Copyright (C) 2024-2025 DLmaster361
-# Copyright (C) 2025-2026 AUTO-MAS Team
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2024-2025 DLmaster361
+#   Copyright © 2025-2026 AUTO-MAS Team
 
-# This file is part of AUTO-MAS.
+#   This file is part of SignFlow.
 
-# AUTO-MAS is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
 
-# AUTO-MAS is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
+#   SignFlow is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
 
-# You should have received a copy of the GNU Affero General Public License
-# along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
+#   You should have received a copy of the GNU Affero General Public License
+#   along with SignFlow. If not, see <https://www.gnu.org/licenses/>.
 
-# Contact: DLmaster_361@163.com
+#   Contact: DLmaster_361@163.com
 
 """签到编排：遍历账号、并发跑平台、回写凭据与完成日期。
 
-触发时机仍由宿主决定（定时、启动、MAS 任务与手动按钮），本模块只负责
-"把已配置的平台跑完"。平台协议实现与平台注册表都留在宿主，本包不复制
-第二份平台名单或凭据字段清单，只经 SDK 门牌调用宿主的签到实现。
+本模块并入原 `signflow-sign` 包的实现：核心插件承担签到主功能后，账号门面
+与签到执行不再跨插件调用。触发时机、结果落盘与通知仍由 AUTO-MAS 本体决定，
+平台协议实现仍在宿主，本模块只负责「把已配置的平台跑完」。
 """
 
 from __future__ import annotations
@@ -31,17 +32,40 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
-from auto_mas_core.host.tools_common_community_contracts import CommunitySignResult
-from auto_mas_core.host.tools_common_community_credentials import (
-    is_community_credential_configured,
-)
-from auto_mas_core.host.tools_common_community_sign import (
-    get_community_sign_providers,
-    run_community_provider,
-)
 from auto_mas_core.host.utils import UTC8, get_logger
 
+from .accounts import CommunityFacade
+from .providers import (
+    PROVIDERS,
+    SignProvider,
+    is_credential_configured,
+    run_provider,
+)
+
 logger = get_logger("游戏社区签到")
+
+# 与宿主 contracts.COMMUNITY_SIGN_SUCCESS_STATUSES 保持一致；插件不直接导入
+# 宿主私有契约，判据集中在本模块，供完成日期标记使用。
+SIGN_SUCCESS_STATUSES: tuple[str, ...] = ("成功", "已签到")
+
+# 多账号签到时的并发上限：每个账号的各个平台互不依赖，但一次性把
+# 「账号数 × 平台数」个请求同时打出去，既容易触发社区风控，也会让宿主
+# 的日志与通知在一瞬间堆在一起。四个是经验值，先固定，不做成配置项。
+_MAX_CONCURRENT_PROVIDERS = 4
+
+
+def is_sign_completed(item: dict[str, object]) -> bool:
+    """判断一条签到结果是否计入「已完成」。"""
+
+    if str(item.get("status") or "").strip() in SIGN_SUCCESS_STATUSES:
+        return True
+    return bool(item.get("_completed"))
+
+
+def get_community_sign_providers() -> tuple[SignProvider, ...]:
+    """返回本轮需要尝试的平台注册表，测试可替换。"""
+
+    return PROVIDERS
 
 
 def _community() -> Any:
@@ -73,12 +97,8 @@ def all_enabled_platforms_signed(
 ) -> bool:
     """判断某账号本轮启用过的平台是否全部签到完成。
 
-    成功判据只认宿主契约里的 `is_community_sign_completed`，不在这里另立一套。
+    成功判据只认本模块的 `is_sign_completed`，不在调用点另立一套。
     """
-
-    from auto_mas_core.host.tools_common_community_contracts import (
-        is_community_sign_completed,
-    )
 
     if not enabled_platforms:
         return False
@@ -89,9 +109,7 @@ def all_enabled_platforms_signed(
             if result.get("account_uid") == account_uid
             and result.get("platform") == platform
         ]
-        if not matched or not all(
-            is_community_sign_completed(result) for result in matched
-        ):
+        if not matched or not all(is_sign_completed(result) for result in matched):
             return False
     return True
 
@@ -99,19 +117,27 @@ def all_enabled_platforms_signed(
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
-    __slots__ = ()
+    __slots__ = ("_accounts",)
+
+    def __init__(self, accounts: CommunityFacade | None = None) -> None:
+        self._accounts = accounts
+
+    def _facade(self) -> CommunityFacade:
+        if self._accounts is None:
+            self._accounts = _community()
+        return self._accounts
 
     async def run(self, force: bool = False) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
-        平台由宿主的凭据字段注册表驱动。同一账号的独立社区并发执行，适配器
-        内部仍自行控制请求间隔和风控策略；凭据刷新结果优先即时回写，收尾阶段
-        再统一兜底。
+        平台由本地注册表驱动，协议实现仍由宿主的 provider 模块完成。同一账号
+        的独立社区并发执行，适配器内部仍自行控制请求间隔和风控策略；凭据刷新
+        结果优先即时回写，收尾阶段再统一兜底。
         """
 
         results: list[dict[str, object]] = []
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
-        community = _community()
+        community = self._facade()
         providers = get_community_sign_providers()
 
         for account in community.accounts():
@@ -132,16 +158,15 @@ class SignFacade:
             }
             runtime_tokens = dict(tokens)
             miyoushe_token = tokens.get("MiyousheToken", "")
-            if is_community_credential_configured("MiyousheToken", miyoushe_token):
+            if is_credential_configured(miyoushe_token):
                 # 云原神只在本轮从米游社 Cookie 换取临时凭据；旧字段继续作为
                 # 没有米游社凭据时的兼容后备，不回写临时 token。
                 runtime_tokens["CloudGenshinToken"] = miyoushe_token
             configured = [
                 provider
                 for provider in providers
-                if is_community_credential_configured(
-                    provider.token_field,
-                    runtime_tokens.get(provider.token_field, ""),
+                if is_credential_configured(
+                    runtime_tokens.get(provider.token_field, "")
                 )
             ]
             if not configured:
@@ -173,7 +198,8 @@ class SignFacade:
                     except Exception as error:
                         if attempt + 1 < attempts:
                             logger.warning(
-                                f"[{account_name}] 保存{field}失败，将重试: {type(error).__name__}"
+                                f"[{account_name}] 保存{field}失败，将重试: "
+                                f"{type(error).__name__}"
                             )
                             continue
                         reason = "刷新凭据已生成，但保存失败，请稍后重试或重新登录"
@@ -200,17 +226,22 @@ class SignFacade:
                         raise RuntimeError(f"{field}凭据保存失败")
 
             # 不同社区互不依赖，按注册顺序并发执行，完成后仍按固定顺序合并结果。
-            provider_runs = await asyncio.gather(
-                *(
-                    run_community_provider(
+            # 信号量只约束本账号这一轮：宿主对同一轮签到本来就有锁，跨账号并行
+            # 由宿主决定，插件不额外串行化用户操作。
+            provider_slots = asyncio.Semaphore(_MAX_CONCURRENT_PROVIDERS)
+
+            async def run_limited(provider: SignProvider) -> Any:
+                async with provider_slots:
+                    return await run_provider(
                         provider,
                         runtime_tokens[provider.token_field],
                         account_name=account_name,
                         account_uid=account_uid,
                         on_credential_update=persist_credential_update,
                     )
-                    for provider in configured
-                )
+
+            provider_runs = await asyncio.gather(
+                *(run_limited(provider) for provider in configured)
             )
             enabled_platforms: list[str] = []
             for provider, run in zip(configured, provider_runs):
@@ -245,14 +276,15 @@ class SignFacade:
                 )
                 provider_name = provider.log_name if provider is not None else field
                 results.extend(
-                    CommunitySignResult(
-                        account=f"{account_name}/{platform}",
-                        account_uid=account_uid,
-                        game=f"{provider_name}凭据",
-                        platform=platform,
-                        status="失败",
-                        reason=reason,
-                    ).to_legacy()
+                    {
+                        "account": f"{account_name}/{platform}",
+                        "account_uid": account_uid,
+                        "game": f"{provider_name}凭据",
+                        "platform": platform,
+                        "status": "失败",
+                        "reward": "",
+                        "reason": reason,
+                    }
                     for platform in platforms
                 )
 

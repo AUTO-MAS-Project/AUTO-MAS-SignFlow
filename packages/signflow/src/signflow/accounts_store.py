@@ -1,0 +1,261 @@
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2024-2025 DLmaster361
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of SignFlow.
+
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+
+#   SignFlow is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
+
+#   You should have received a copy of the GNU Affero General Public License
+#   along with SignFlow. If not, see <https://www.gnu.org/licenses/>.
+
+#   Contact: DLmaster_361@163.com
+
+"""插件自有的账号存储。
+
+账号从宿主的 `GameSign_Accounts` 迁出后落在这里：一份带 DPAPI 加密凭据的
+JSON 文件，路径固定在宿主数据目录的 `signflow/accounts.json`。这样卸载或
+停用插件不会带走账号，宿主清掉 `GameSign` 配置节点也不会影响插件读取。
+
+文件按「读时容错、写时原子」处理：单条记录坏掉只跳过该条，整份文件坏掉先
+备份再以空档启动；写入先落临时文件再 `os.replace`，避免半截文件。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+from auto_mas_core import encrypted
+from pydantic import BaseModel, ConfigDict
+
+__all__ = [
+    "TOKEN_FIELDS",
+    "AccountRecord",
+    "AccountsStore",
+    "plain",
+]
+
+# 与 `providers.PROVIDERS` 的 token_field 一一对应。放在存储层是为了让账号文件
+# 的字段集合稳定：平台注册表增删平台时，旧文件里多出来的字段按 `extra="ignore"`
+# 丢弃，缺失的字段按空串补，不需要写迁移脚本。
+TOKEN_FIELDS: tuple[str, ...] = (
+    "SklandToken",
+    "MiyousheToken",
+    "CloudGenshinToken",
+    "KuroToken",
+    "TaygedoToken",
+)
+
+
+def plain(value: Any) -> str:
+    """把加密字段还原成明文；已是明文或为空时原样返回。"""
+
+    if value is None:
+        return ""
+    decrypt = getattr(value, "plaintext", None)
+    if callable(decrypt):
+        try:
+            return str(decrypt() or "")
+        except Exception:
+            return ""
+    return str(value)
+
+
+class AccountRecord(BaseModel):
+    """账号文件里的一条记录。
+
+    凭据字段用宿主的 `encrypted()` 标记，序列化后是 `DPAPI:<base64>`；内存里
+    是 `EncryptedValue`，经 `plain()` 取明文。账号 id 沿用宿主账号组的 uuid，
+    这样迁移前后 `account_uid` 不变，抽卡存档等按 uid 索引的数据无需改动。
+    """
+
+    model_config = ConfigDict(extra="ignore", validate_default=True)
+
+    uid: str = ""
+    name: str = "账号 1"
+    enabled: bool = True
+    # ISO 8601 字符串，带时区；空串等价于「从未签到」。
+    last_signed_on: str = ""
+    miyoushe_device_id: str = ""
+    miyoushe_device_fp: str = ""
+
+    SklandToken: Annotated[str, encrypted()] = ""
+    MiyousheToken: Annotated[str, encrypted()] = ""
+    CloudGenshinToken: Annotated[str, encrypted()] = ""
+    KuroToken: Annotated[str, encrypted()] = ""
+    TaygedoToken: Annotated[str, encrypted()] = ""
+
+    def token(self, field: str) -> str:
+        """取某个凭据字段的明文；未登记字段返回空串。"""
+
+        if field not in TOKEN_FIELDS:
+            return ""
+        return plain(getattr(self, field, ""))
+
+    def with_token(self, field: str, value: str) -> "AccountRecord":
+        """返回替换了某个凭据字段的新记录。
+
+        走 `model_validate` 而不是 `model_copy(update=...)`：后者不跑校验，
+        明文会绕过 `encrypted()` 的加密步骤直接落到内存里。
+        """
+
+        payload = self.model_dump()
+        payload[field] = str(value)
+        return type(self).model_validate(payload)
+
+    def signed_on(self) -> str:
+        """返回最近签到日期（YYYY-MM-DD），解析失败时为空串。"""
+
+        if not self.last_signed_on:
+            return ""
+        try:
+            return datetime.fromisoformat(self.last_signed_on).strftime("%Y-%m-%d")
+        except ValueError:
+            return ""
+
+    def with_signed_on(self, when: datetime) -> "AccountRecord":
+        """返回最近签到日期换成 `when` 的新记录。"""
+
+        payload = self.model_dump()
+        payload["last_signed_on"] = when.isoformat()
+        return type(self).model_validate(payload)
+
+
+class AccountsStore:
+    """账号文件的读写入口，线程内串行。"""
+
+    __slots__ = ("_lock", "_path")
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        """账号文件路径；未显式指定时落在宿主数据目录下。"""
+
+        if self._path is not None:
+            return self._path
+        from auto_mas_core.host.core import Config
+
+        return Config.data_path / "signflow" / "accounts.json"
+
+    def load(self) -> list[AccountRecord]:
+        """读取全部账号；文件缺失、损坏或单条非法时降级而不是抛错。"""
+
+        with self._lock:
+            return self._load_unlocked()
+
+    def _load_unlocked(self) -> list[AccountRecord]:
+        path = self.path
+        if not path.exists():
+            return []
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self._backup()
+            return []
+
+        if isinstance(payload, dict):
+            items = payload.get("accounts", [])
+        else:
+            items = payload
+        if not isinstance(items, list):
+            self._backup()
+            return []
+
+        records: list[AccountRecord] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                record = AccountRecord.model_validate(item)
+            except Exception:
+                continue
+            if record.uid:
+                records.append(record)
+        return records
+
+    def save(self, records: list[AccountRecord]) -> None:
+        """原子写入全部账号，保留上一份为 `.bak`。"""
+
+        with self._lock:
+            self._save_unlocked(records)
+
+    def _save_unlocked(self, records: list[AccountRecord]) -> None:
+        path = self.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            try:
+                shutil.copy2(path, path.with_name(path.name + ".bak"))
+            except OSError:
+                pass
+        payload = {
+            "version": 1,
+            "accounts": [json.loads(record.model_dump_json()) for record in records],
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        os.replace(tmp, path)
+
+    def _backup(self) -> None:
+        """把损坏的文件挪到带时间戳的副本，保留现场便于排查。"""
+
+        path = self.path
+        if not path.exists():
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(f"{path.name}.broken-{stamp}")
+        try:
+            shutil.copy2(path, target)
+        except OSError:
+            return
+
+    def get(self, account_uid: str) -> AccountRecord | None:
+        """按 uid 取单条记录；不存在时返回 `None`。"""
+
+        target = str(account_uid).strip()
+        if not target:
+            return None
+        for record in self.load():
+            if record.uid == target:
+                return record
+        return None
+
+    def upsert(self, record: AccountRecord) -> None:
+        """按 uid 覆盖或追加一条记录。"""
+
+        records = self.load()
+        for index, existing in enumerate(records):
+            if existing.uid == record.uid:
+                records[index] = record
+                break
+        else:
+            records.append(record)
+        self.save(records)
+
+    def remove(self, account_uid: str) -> bool:
+        """删除一条记录；删到了返回 `True`。"""
+
+        records = self.load()
+        remaining = [item for item in records if item.uid != account_uid]
+        if len(remaining) == len(records):
+            return False
+        self.save(remaining)
+        return True

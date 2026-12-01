@@ -1,0 +1,4 @@
+{
+  "plugins.signflow_notes.market.name": "SignFlow デイリーノート",
+  "plugins.signflow_notes.market.summary": "ゲームコミュニティページに各ゲームのデイリーノートの全内容を表示します。AUTO-MAS 標準のアクティビティ表示には影響しません。"
+}

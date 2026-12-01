@@ -10,4 +10,4 @@
 
 ## 许可证
 
-AGPL-3.0-or-later。第三方来源与许可见仓库根目录 [NOTICE.md](../../NOTICE.md)。
+AGPL-3.0-or-later。第三方来源与许可见仓库根目录 [NOTICE.md](https://github.com/AUTO-MAS-Project/SignFlow/blob/main/NOTICE.md)。

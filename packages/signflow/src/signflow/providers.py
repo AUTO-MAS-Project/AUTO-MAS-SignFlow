@@ -1,0 +1,448 @@
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2024-2025 DLmaster361
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of SignFlow.
+
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+
+#   SignFlow is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
+
+#   You should have received a copy of the GNU Affero General Public License
+#   along with SignFlow. If not, see <https://www.gnu.org/licenses/>.
+
+#   Contact: DLmaster_361@163.com
+
+"""社区签到平台注册表与执行器。
+
+平台协议实现仍在 AUTO-MAS 本体（`app.tools.common.community.providers`），
+本模块只经 `signflow.protocols` 里的本地平台实现
+调用它们，不复制第二份协议实现。
+
+注册表放在插件内的原因：宿主的签到注册表没有经 SDK 暴露，而「一轮签到该跑
+哪些平台、每个平台用哪个账号字段」属于社区业务本身，不是平台协议细节。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+
+import httpx
+from auto_mas_core.host.core import Config
+from auto_mas_core.host.utils import format_exception_reason, get_logger
+
+from .results import build_skland_sign_results
+
+logger = get_logger("游戏社区签到")
+
+CredentialUpdateCallback = Callable[[str, str], Awaitable[None]]
+PlatformResolver = Callable[[str], tuple[str, ...]]
+ErrorGameResolver = Callable[[str], str]
+ProviderRunner = Callable[..., Awaitable["ProviderRun"]]
+
+TAYGEDO_PLATFORM = "塔吉多"
+TAYGEDO_CLOUD_PLATFORM = "云异环"
+
+
+@dataclass
+class ProviderRun:
+    """一个平台提供商的单次执行结果。"""
+
+    results: list[dict[str, object]] = field(default_factory=list)
+    platforms: tuple[str, ...] = ()
+    credential_updates: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SignProvider:
+    """签到平台的账号字段、日志名与执行入口。"""
+
+    token_field: str
+    log_name: str
+    runner: ProviderRunner
+    resolve_platforms: PlatformResolver
+    error_game: ErrorGameResolver
+
+
+def is_credential_configured(raw_token: object) -> bool:
+    """判断凭据是否非空，不对平台有效性作结论。"""
+
+    text = raw_token if isinstance(raw_token, str) else str(raw_token or "")
+    return bool(text.strip())
+
+
+def _fallback_platform(provider: SignProvider) -> tuple[str, ...]:
+    """并发回调可能在结果补齐之前到达，此时先按单平台投影。"""
+
+    return (TAYGEDO_PLATFORM,) if provider.token_field == "TaygedoToken" else ()
+
+
+async def _capture(
+    updates: dict[str, str],
+    on_credential_update: CredentialUpdateCallback | None,
+    token_field: str,
+    raw_token: str,
+) -> None:
+    """收下平台刷新的新凭据，并按平台字段即时写回账号。"""
+
+    updates[token_field] = raw_token
+    if on_credential_update is not None:
+        await on_credential_update(token_field, raw_token)
+
+
+# ---------------------------------------------------------------------------
+# 平台执行器：协议实现在宿主，这里只负责参数、回调与结果形态。
+# ---------------------------------------------------------------------------
+
+
+async def _run_skland_provider(
+    token: str,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None,
+) -> ProviderRun:
+    from .protocols import skland
+
+    updates: dict[str, str] = {}
+
+    async def capture(raw_token: str) -> None:
+        await _capture(updates, on_credential_update, "SklandToken", raw_token)
+
+    raw_result = await skland.skland_sign_in(
+        token,
+        app_code="all",
+        proxy=getattr(Config, "proxy", None),
+        on_credential_update=capture,
+    )
+    return ProviderRun(
+        results=build_skland_sign_results(
+            raw_result, account_name=account_name, account_uid=account_uid
+        ),
+        platforms=("森空岛",),
+        credential_updates=updates,
+    )
+
+
+async def _run_miyoushe_provider(
+    token: str,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None,
+) -> ProviderRun:
+    from .protocols import miyoushe
+
+    updates: dict[str, str] = {}
+    updated_token = token
+
+    async def capture(candidate: str) -> None:
+        nonlocal updated_token
+        updated_token = miyoushe.merge_miyoushe_cookie_update(token, candidate)
+        await _capture(updates, on_credential_update, "MiyousheToken", updated_token)
+
+    results = await miyoushe.miyoushe_sign_in(
+        token,
+        account_name=account_name,
+        account_uid=account_uid,
+        on_credential_update=capture,
+    )
+    updates.setdefault("MiyousheToken", updated_token)
+    return ProviderRun(
+        results=list(results), platforms=("米游社",), credential_updates=updates
+    )
+
+
+async def _run_cloud_genshin_provider(
+    token: str,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None,
+) -> ProviderRun:
+    from .protocols import cloud_genshin
+
+    results = await cloud_genshin.cloud_genshin_sign_in(
+        token, account_name=account_name, account_uid=account_uid
+    )
+    return ProviderRun(results=list(results), platforms=("米游社",))
+
+
+async def _run_kuro_provider(
+    token: str,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None,
+) -> ProviderRun:
+    from .protocols import kuro
+
+    results = await kuro.kuro_sign_in(token)
+    return ProviderRun(results=list(results), platforms=("库街区",))
+
+
+async def _run_taygedo_provider(
+    token: str,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None,
+) -> ProviderRun:
+    from .protocols import taygedo
+
+    taygedo.validate_taygedo_credential(token)
+    updates: dict[str, str] = {}
+    before = taygedo.serialize_taygedo_credential(
+        taygedo.parse_taygedo_credential(token)
+    )
+
+    async def capture(raw_token: str) -> None:
+        await _capture(updates, on_credential_update, "TaygedoToken", raw_token)
+
+    community_results, runtime_credential = await taygedo.sign_taygedo(
+        token,
+        proxy=getattr(Config, "proxy", None),
+        on_credential_update=capture,
+    )
+    # 平台实现可能自己刷新了运行时凭据却没走回调，收尾兜底一次，失败重试仍能用。
+    final_token = taygedo.serialize_taygedo_credential(runtime_credential)
+    if final_token != before:
+        updates["TaygedoToken"] = final_token
+    return ProviderRun(
+        results=list(community_results),
+        platforms=(),
+        credential_updates=updates,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 平台解析与注册表
+# ---------------------------------------------------------------------------
+
+
+def _has_any(payload: dict[str, object], *field_names: str) -> bool:
+    return any(field_name in payload for field_name in field_names)
+
+
+def _resolve_taygedo_platforms(raw_token: str) -> tuple[str, ...]:
+    """按凭据字段判断账号该签哪个平台，而不是按账号名猜。"""
+
+    try:
+        payload = json.loads(raw_token)
+    except (json.JSONDecodeError, TypeError):
+        return (TAYGEDO_PLATFORM,)
+    if not isinstance(payload, dict):
+        return (TAYGEDO_PLATFORM,)
+
+    platforms: list[str] = []
+    if _has_any(
+        payload, "refreshToken", "refresh_token", "accessToken", "access_token"
+    ):
+        platforms.append(TAYGEDO_PLATFORM)
+    if _has_any(payload, "cloudToken", "cloud_token") and _has_any(
+        payload, "cloudUserId", "cloud_user_id"
+    ):
+        platforms.append(TAYGEDO_CLOUD_PLATFORM)
+    return tuple(platforms) or (TAYGEDO_PLATFORM,)
+
+
+def _taygedo_error_game(raw_token: str) -> str:
+    return " / ".join(_resolve_taygedo_platforms(raw_token))
+
+
+def _single_platform(platform: str) -> PlatformResolver:
+    return lambda raw_token: (platform,)
+
+
+def _platform_error_game(platform: str) -> ErrorGameResolver:
+    return lambda raw_token: platform
+
+
+SKLAND_PROVIDER = SignProvider(
+    token_field="SklandToken",
+    log_name="森空岛",
+    runner=_run_skland_provider,
+    resolve_platforms=_single_platform("森空岛"),
+    error_game=_platform_error_game("森空岛"),
+)
+MIYOUSHE_PROVIDER = SignProvider(
+    token_field="MiyousheToken",
+    log_name="米游社",
+    runner=_run_miyoushe_provider,
+    resolve_platforms=_single_platform("米游社"),
+    error_game=_platform_error_game("米游社"),
+)
+CLOUD_GENSHIN_PROVIDER = SignProvider(
+    token_field="CloudGenshinToken",
+    log_name="云原神",
+    runner=_run_cloud_genshin_provider,
+    resolve_platforms=_single_platform("米游社"),
+    error_game=_platform_error_game("米游社"),
+)
+KURO_PROVIDER = SignProvider(
+    token_field="KuroToken",
+    log_name="库街区",
+    runner=_run_kuro_provider,
+    resolve_platforms=_single_platform("库街区"),
+    error_game=_platform_error_game("库街区"),
+)
+TAYGEDO_PROVIDER = SignProvider(
+    token_field="TaygedoToken",
+    log_name="塔吉多",
+    runner=_run_taygedo_provider,
+    resolve_platforms=_resolve_taygedo_platforms,
+    error_game=_taygedo_error_game,
+)
+
+PROVIDERS: tuple[SignProvider, ...] = (
+    SKLAND_PROVIDER,
+    MIYOUSHE_PROVIDER,
+    CLOUD_GENSHIN_PROVIDER,
+    KURO_PROVIDER,
+    TAYGEDO_PROVIDER,
+)
+PROVIDERS_BY_TOKEN_FIELD = {provider.token_field: provider for provider in PROVIDERS}
+
+
+def _empty_platform_result(
+    provider: SignProvider, account_name: str, platform: str
+) -> dict[str, object]:
+    return {
+        "account": account_name,
+        "account_uid": "",
+        "game": "",
+        "platform": platform,
+        "status": "失败",
+        "reward": "",
+        "reason": "未获取到可签到角色",
+        "_notification_only": True,
+    }
+
+
+def _normalize_result(item: object, account_name: str) -> dict[str, object]:
+    raw = dict(item) if isinstance(item, dict) else {}
+    return {
+        "account": str(raw.get("account") or account_name),
+        "account_uid": str(raw.get("account_uid") or ""),
+        "game": str(raw.get("game") or ""),
+        "platform": str(raw.get("platform") or ""),
+        "status": str(raw.get("status") or "失败"),
+        "reward": str(raw.get("reward") or ""),
+        "reason": str(raw.get("reason") or ""),
+    }
+
+
+def _decorate_provider_run(
+    provider: SignProvider,
+    account_name: str,
+    run: ProviderRun,
+    platforms: tuple[str, ...],
+) -> list[dict[str, object]]:
+    results = [_normalize_result(item, account_name) for item in run.results]
+    covered = {str(item.get("platform") or "") for item in results}
+    for platform in platforms:
+        if platform and platform not in covered:
+            results.append(_empty_platform_result(provider, account_name, platform))
+    return results
+
+
+_CREDENTIAL_MESSAGE_MARKERS = (
+    "token",
+    "cookie",
+    "凭据",
+    "登录",
+    "风控",
+    "请求",
+    "接口",
+    "网络",
+    "offline",
+    "timeout",
+    "超时",
+)
+
+
+def _is_expected_provider_exception(error: Exception) -> bool:
+    """平台自己拒绝凭据、请求失败属预期；只有代码缺陷才该打完整堆栈。"""
+
+    if isinstance(error, (ValueError, httpx.HTTPError, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(error, RuntimeError):
+        message = str(error).lower()
+        return any(marker in message for marker in _CREDENTIAL_MESSAGE_MARKERS)
+    return False
+
+
+def _failure_results(
+    provider: SignProvider,
+    account_name: str,
+    account_uid: str,
+    raw_token: str,
+    reason: str,
+    platforms: tuple[str, ...],
+) -> list[dict[str, object]]:
+    games = platforms or (provider.error_game(raw_token),)
+    return [
+        {
+            "account": f"{account_name}/{game}",
+            "account_uid": account_uid,
+            "game": game,
+            "platform": game,
+            "status": "失败",
+            "reward": "",
+            "reason": reason,
+        }
+        for game in games
+    ]
+
+
+async def run_provider(
+    provider: SignProvider,
+    token: str,
+    *,
+    account_name: str,
+    account_uid: str,
+    on_credential_update: CredentialUpdateCallback | None = None,
+) -> ProviderRun:
+    """执行一个平台的签到，把平台异常翻成结果，不让一条失败带垮整轮。"""
+
+    try:
+        resolved: tuple[str, ...] | None = provider.resolve_platforms(token)
+    except Exception:
+        resolved = _fallback_platform(provider) or None
+
+    try:
+        run = await provider.runner(
+            token,
+            account_name,
+            account_uid,
+            on_credential_update,
+        )
+    except Exception as error:
+        expected = _is_expected_provider_exception(error)
+        reason = format_exception_reason(
+            error, stage=f"{provider.log_name}社区签到失败", include_message=expected
+        )
+        logger.opt(exception=error).error(
+            f"[{account_name}] {provider.log_name}社区签到失败：{reason}"
+        )
+        return ProviderRun(
+            results=_failure_results(
+                provider,
+                account_name,
+                account_uid,
+                token,
+                reason,
+                resolved or _fallback_platform(provider),
+            ),
+            platforms=resolved or _fallback_platform(provider),
+        )
+
+    platforms = run.platforms or resolved or _fallback_platform(provider)
+    return ProviderRun(
+        results=_decorate_provider_run(provider, account_name, run, platforms),
+        platforms=platforms,
+        credential_updates=run.credential_updates,
+    )

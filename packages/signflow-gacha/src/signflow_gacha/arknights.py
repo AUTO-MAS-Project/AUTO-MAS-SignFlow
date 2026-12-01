@@ -127,13 +127,16 @@ def hg_record(uid: str, item: dict[str, object], *, pool: str) -> GachaRecord:
     moment = datetime.fromtimestamp(
         stamp / (1000 if stamp > 10_000_000_000 else 1), tz=UTC8
     ).strftime("%Y-%m-%d %H:%M:%S")
+    # 上游偶尔两个名字字段都缺（例如只带 charId 的旧记录）；这里补一个占位名，
+    # 让「一条字段缺失」只影响它自己，不会让整个卡池的读取整体失败。
+    name = str(item.get("charName") or item.get("weaponName") or "未知")
     return GachaRecord(
         game="arknights",
         playerUid=uid,
         id=str(item.get("seqId") or f"{stamp}:{item['pos']}"),
         poolType=pool,
         poolName=str(item.get("poolName") or ""),
-        name=str(item.get("charName") or item.get("weaponName") or ""),
+        name=name,
         itemId=str(item.get("charId") or item.get("weaponId") or ""),
         itemType="武器" if item.get("weaponId") else "角色",
         rarity=int(item["rarity"]) + 1,  # type: ignore[arg-type]
@@ -148,7 +151,7 @@ async def _role_tokens(
 ) -> tuple[str, str]:
     """用账号组里的森空岛凭据换到 (account_token, role_token)。"""
 
-    from auto_mas_core.host.tools_common_community_providers import skland
+    from signflow.protocols import skland
 
     token = skland.parse_skland_credential(credential).get("oauthToken", "")
     if not token or not uid.strip():
@@ -200,6 +203,13 @@ async def fetch_arknights(
         payload={"token": role_token},
         require_data=False,
     )
+    # 参考实现（Better-MAS-Tools）在这一步断言拿到记录会话；少了它，登录失败会
+    # 推迟到卡池列表请求，最后报成「检查授权时效或角色绑定」，用户不知道该重绑。
+    if not any(
+        cookie.name == "ak-user-center" and cookie.value
+        for cookie in client.cookies.jar
+    ):
+        raise ValueError("明日方舟角色登录未返回记录会话，请重新绑定森空岛账号")
 
     headers = {"X-Account-Token": account_token, "X-Role-Token": role_token}
     categories = await _api_data(
@@ -213,13 +223,20 @@ async def fetch_arknights(
 
     records: list[GachaRecord] = []
     warnings: list[str] = []
+    if len(categories) > _MAX_CATEGORIES:
+        # 静默截断会让用户以为「后面的池没有记录」，明确说一句只读了前 N 个。
+        warnings.append(
+            f"卡池数量超过 {_MAX_CATEGORIES} 个，本次只读取前 {_MAX_CATEGORIES} 个"
+        )
     for category in categories[:_MAX_CATEGORIES]:
         if not isinstance(category, dict) or "id" not in category:
             continue
         pool = str(category["id"])
         try:
             records.extend(
-                await _fetch_pool(client, headers, uid.strip(), pool, max_pages)
+                await _fetch_pool(
+                    client, headers, uid.strip(), pool, max_pages, warnings=warnings
+                )
             )
         except _PageLimit as limit:
             # 翻到上限不算失败：已读到的记录照收，只提示这个池没读完。
@@ -236,12 +253,15 @@ async def _fetch_pool(
     uid: str,
     pool: str,
     max_pages: int,
+    *,
+    warnings: list[str] | None = None,
 ) -> list[GachaRecord]:
     """翻页读取单个卡池；按 (gachaTs, pos) 游标继续，重复游标视为异常。"""
 
     params: dict[str, str | int] = {"uid": uid, "category": pool, "size": 100}
     records: list[GachaRecord] = []
     seen: set[tuple[str, str]] = set()
+    skipped = 0
     for page in range(max_pages):
         data = await _api_data(
             client,
@@ -255,7 +275,12 @@ async def _fetch_pool(
         batch = data["list"]
         if not batch:
             break
-        records.extend(hg_record(uid, item, pool=pool) for item in batch)
+        for item in batch:
+            try:
+                records.append(hg_record(uid, item, pool=pool))
+            except Exception:
+                # 单条字段缺失/越界只丢这一条：整池一个事务会让这个池永远读不全。
+                skipped += 1
 
         if not data.get("hasMore"):
             break
@@ -265,8 +290,12 @@ async def _fetch_pool(
         seen.add(cursor)
         params["gachaTs"], params["pos"] = cursor
         if page + 1 == max_pages:
+            if skipped and warnings is not None:
+                warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
             raise _PageLimit(pool, records)
         await asyncio.sleep(_PAGE_INTERVAL)
+    if skipped and warnings is not None:
+        warnings.append(f"明日方舟卡池 {pool} 跳过 {skipped} 条无法识别的记录")
     return records
 
 

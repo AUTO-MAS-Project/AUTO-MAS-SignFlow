@@ -1,0 +1,4 @@
+{
+  "plugins.signflow_gacha.market.name": "SignFlow ガチャ記録",
+  "plugins.signflow_gacha.market.summary": "ガチャ結果を記録・表示します。まずはスカイランド経由のアークナイツに対応し、他のゲームはタブごとに拡張予定です。"
+}

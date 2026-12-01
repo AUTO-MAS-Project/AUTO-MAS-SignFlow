@@ -37,6 +37,9 @@ jobs:
         run: uvx --from ruff==0.16.8 ruff check .
       - name: Check format
         run: uvx --from ruff==0.16.8 ruff format --check .
+      # 四包同版本发布是约定，版本号写在四个 pyproject.toml 里，靠人改会漏。
+      - name: Check package versions
+        run: uv run --no-project python scripts/check_versions.py
 
   pytest:
     # 只挂 Windows：auto_mas_core 经 app.config 等模块会拉到宿主 app/，
@@ -45,11 +48,10 @@ jobs:
     name: pytest (windows-latest)
     runs-on: windows-latest
     env:
-      # 宿主分支：dev 合入游戏社区插件化之前，签到插件引用的三个 SDK 门牌
-      # （tools_common_community_sign / _contracts / _credentials）和 SignFlow_Accounts
-      # 字段只存在于 feat/signflow-sign-migration，指向 dev 会在收集阶段就 ImportError。
-      # 主仓那条 PR 合并后改回 dev；主仓改契约导致这里红时，先看是不是它。
-      AUTO_MAS_REF: feat/signflow-sign-migration
+      # 宿主分支：dev 起账号字段是 GameSign_Accounts，SDK 带
+      # tools_common_community_providers 门牌，插件即可正常加载与运行。
+      # 主仓改契约导致这里红时，先看是不是它。
+      AUTO_MAS_REF: dev
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
