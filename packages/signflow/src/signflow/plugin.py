@@ -24,8 +24,10 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from auto_mas_core import ExtensionPlugin
+from auto_mas_core.host.utils import get_logger
 from fastapi import APIRouter
 
 from .accounts import CommunityFacade
@@ -34,6 +36,11 @@ from .config import SignFlowConfig
 from .reports import ReportStore
 from .schedule import SignScheduler
 from .sign import SignFacade
+
+if TYPE_CHECKING:
+    from .migrate import HostSignSettings
+
+logger = get_logger("游戏社区")
 
 
 class Plugin(ExtensionPlugin):
@@ -72,11 +79,14 @@ class Plugin(ExtensionPlugin):
 
         settings = getattr(self.config, "Sign", None)
         if settings is None:
-            return SimpleNamespace(enabled=False, time="08:00", notify=False)
+            return SimpleNamespace(
+                enabled=False, time="08:00", notify=False, run_on_startup=False
+            )
         return SimpleNamespace(
             enabled=settings.Enabled,
             time=settings.Time,
             notify=settings.Notify,
+            run_on_startup=settings.RunOnStartup,
         )
 
     def _note_cache_ttl(self) -> float:
@@ -113,21 +123,97 @@ class Plugin(ExtensionPlugin):
         return results
 
     async def on_enable(self) -> None:
-        """插件启用时把宿主账号搬进来。
+        """插件启用时完成交接：搬账号、搬旧开关，再决定谁来跑每日循环。
 
-        只搬一次：迁完落 `.migrated` 标记，用户之后在插件里增删账号不会被
-        旧配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上这里是空操作。
+        账号与开关都只搬一次（各自落标记），用户之后在插件里的改动不会被旧
+        配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上前两步是空操作。
         """
 
-        from .migrate import migrate_host_accounts
+        from .migrate import (
+            mark_handover_signed,
+            migrate_host_accounts,
+            read_host_sign_settings,
+        )
 
         await super().on_enable()
-        count = migrate_host_accounts(self._facade.store)
-        if count:
-            from auto_mas_core.host.utils import get_logger
+        migrated = migrate_host_accounts(self._facade.store)
+        if migrated:
+            logger.info(f"已从宿主配置迁移 {len(migrated)} 个社区账号")
+        await self._migrate_sign_settings()
+        host = read_host_sign_settings()
+        try:
+            signed = mark_handover_signed(self._facade.store, migrated, host=host)
+        except OSError as error:
+            # 补日期失败只影响「接管当天可能多签一次」，不该挡住插件启用。
+            logger.warning(f"补记宿主今日已签失败：{error}")
+        else:
+            if signed:
+                logger.info(f"宿主今天已经签到过，{signed} 个新账号标记为今日已签")
+        self._start_scheduler(host)
 
-            get_logger("游戏社区").info(f"已从宿主配置迁移 {count} 个社区账号")
+    async def _migrate_sign_settings(self) -> None:
+        """把宿主旧版的签到开关搬进插件配置。
+
+        只在插件配置仍是代码默认值时搬：一旦用户动过插件设置，就以插件为准。
+        配置提交失败只告警、不落标记，下次启用会重试，不能因此挡住插件启用。
+        """
+
+        from .config import SignFields
+        from .migrate import mark_settings_migrated, migrate_host_sign_settings
+
+        settings = getattr(self.config, "Sign", None)
+        if settings is None:
+            return
+
+        names = ("Enabled", "Notify", "RunOnStartup")
+        fields = SignFields.model_fields
+        plan = migrate_host_sign_settings(
+            self._facade.store,
+            current={name: getattr(settings, name) for name in names},
+            defaults={name: fields[name].default for name in names},
+        )
+        if not plan:
+            return
+
+        before = {name: getattr(settings, name) for name in plan}
+        try:
+            for name, value in plan.items():
+                setattr(settings, name, value)
+            await self.config.commit()
+        except Exception as error:  # noqa: BLE001 - 迁移失败不该挡住插件启用
+            # 内存里已经是宿主值、磁盘和标记都没写；不还原的话下次启用会看到
+            # 「current != defaults」而判成「用户已选择」，这组开关就永远不迁了。
+            for name, value in before.items():
+                setattr(settings, name, value)
+            logger.warning(f"接管宿主签到开关失败，保留插件现有设置：{error}")
+            return
+
+        mark_settings_migrated(self._facade.store)
+        logger.info(
+            "已接管宿主签到开关："
+            + "、".join(f"{name}={value}" for name, value in plan.items())
+        )
+
+    def _start_scheduler(self, host: HostSignSettings) -> None:
+        """起每日循环，需要时顺手补一轮「启用后立即签到」。
+
+        宿主没有自己的每日循环：它只在宿主启动（受 `RunOnStartup` 控制）和运行
+        MAS 任务时各触发一次社区签到，而且每次签到前都会按账号的
+        `last_signed_on` 跳过当天已签的账号。所以两边都开着最多是一轮空转，不会
+        重复提交。反过来，若因为「宿主旧开关还开着」就把插件的循环挡掉，没有
+        MAS 任务的用户会两边都不签——那正是这次要修的漏签。
+
+        `host` 只用来把「宿主那边也还开着」写进日志，让排障时能看到两条入口。
+        """
+
+        if host.exposed and host.enabled:
+            logger.info(
+                "宿主旧版游戏社区签到开关仍开着；两边都按账号的签到日期去重，"
+                "不会重复提交，插件每日循环照常启动"
+            )
         self._scheduler.start()
+        if self.sign_settings().run_on_startup:
+            self._scheduler.trigger_once()
 
     async def on_disable(self) -> None:
         """停用、卸载与拆卸都先停掉每日循环，再交给宿主收尾。"""

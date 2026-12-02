@@ -8,5 +8,6 @@
   "plugins.signflow.config.Sign.label": "毎日サインイン",
   "plugins.signflow.config.Sign.Enabled.label": "毎日の自動サインインを有効にする",
   "plugins.signflow.config.Sign.Time.label": "サインイン時刻（HH:MM）",
-  "plugins.signflow.config.Sign.Notify.label": "サインイン完了時に通知する"
+  "plugins.signflow.config.Sign.Notify.label": "サインイン完了時に通知する",
+  "plugins.signflow.config.Sign.RunOnStartup.label": "プラグイン有効化直後に一度サインインする"
 }

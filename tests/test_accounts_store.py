@@ -137,7 +137,7 @@ def _config() -> SimpleNamespace:
 def test_migrate_copies_host_accounts(tmp_path):
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config()) == 1
+    assert migrate_host_accounts(store, config=_config()) == ["host-uid"]
 
     record = store.get("host-uid")
     assert record is not None
@@ -153,7 +153,7 @@ def test_migrate_is_idempotent_and_respects_user_deletes(tmp_path):
     migrate_host_accounts(store, config=_config())
 
     store.remove("host-uid")
-    assert migrate_host_accounts(store, config=_config()) == 0
+    assert migrate_host_accounts(store, config=_config()) == []
     assert store.load() == []
 
 
@@ -161,7 +161,7 @@ def test_migrate_skips_when_store_already_has_accounts(tmp_path):
     store = AccountsStore(tmp_path / "accounts.json")
     store.save([_record("local")])
 
-    assert migrate_host_accounts(store, config=_config()) == 0
+    assert migrate_host_accounts(store, config=_config()) == []
     assert [item.uid for item in store.load()] == ["local"]
 
 
