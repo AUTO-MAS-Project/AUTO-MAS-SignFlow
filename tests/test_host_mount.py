@@ -64,8 +64,9 @@ def test_manifest_loads_without_diagnostics() -> None:
     assert mounted is not None
     assert mounted.diagnostics == []
     assert mounted.revision
-    # 面板脚本、样式与清单必须一起打进包，宿主按清单逐项取
-    assert {"settings.js", "settings.css", "manifest.json"} <= set(mounted._assets)
+    # 面板脚本与样式必须打进包，宿主按清单逐项取；清单本身只用来解析，不作为资源分发
+    assert {"settings.js", "settings.css"} <= set(mounted._assets)
+    assert "manifest.json" not in mounted._assets
     assert [binding.surface for binding in mounted.bindings] == ["settings", "tools"]
     artifact = mounted.pages["settings"]["web"]
     assert artifact.entry == "settings.js"
