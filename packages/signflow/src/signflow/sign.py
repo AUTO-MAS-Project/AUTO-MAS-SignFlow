@@ -157,6 +157,9 @@ class SignFacade:
         """
 
         results: list[dict[str, object]] = []
+        skipped_disabled = 0
+        skipped_signed = 0
+        skipped_unconfigured = 0
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
         community = self._facade()
         providers = get_community_sign_providers()
@@ -166,10 +169,12 @@ class SignFacade:
             account_uid = str(account.uid)
 
             if not account.enabled:
+                skipped_disabled += 1
                 continue
 
             # 非强制模式：跳过今日已签到的账号。
             if not force and account.last_signed_on == today:
+                skipped_signed += 1
                 logger.debug(f"[{account_name}] 今日已签到，跳过")
                 continue
 
@@ -191,6 +196,8 @@ class SignFacade:
                 )
             ]
             if not configured:
+                skipped_unconfigured += 1
+                logger.info(f"[{account_name}] 没有配置任何凭据，跳过")
                 continue
 
             credential_update_lock = asyncio.Lock()
@@ -335,6 +342,11 @@ class SignFacade:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
 
         if not results:
-            logger.info("没有配置任何社区平台")
+            logger.info(
+                "本轮没有任何签到结果："
+                f"未启用 {skipped_disabled} 个，"
+                f"今日已签 {skipped_signed} 个，"
+                f"没填凭据 {skipped_unconfigured} 个"
+            )
 
         return results

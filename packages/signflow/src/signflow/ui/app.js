@@ -4,7 +4,15 @@ const TOKEN_LABELS = {
   SklandToken: "森空岛", MiyousheToken: "米游社", CloudGenshinToken: "云原神",
   KuroToken: "库街区", TaygedoToken: "塔吉多",
 };
-let state = { accounts: [], games: [], notes: [], gacha: null, loginSession: "" };
+let state = {
+  accounts: [],
+  games: [],
+  notes: [],
+  gacha: null,
+  loginSession: "",
+  locked: false,
+  surface: "",
+};
 
 function toast(message, bad) {
   const el = document.getElementById("toast");
@@ -13,6 +21,63 @@ function toast(message, bad) {
   el.classList.add("show");
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => el.classList.remove("show"), bad ? 6000 : 3200);
+}
+
+// 宿主把同一个页面挂在多个入口下：设置页可以写，工具页签只读。只读时宿主
+// 会直接拒掉非 GET/POST 请求（read_only），所以先把写操作禁用掉，避免用户
+// 以为凭据已经存好了。
+const READONLY_HINT = "当前是只读入口：请到「插件 → 设置 → 游戏社区」里填写凭据";
+const ERROR_TEXT = {
+  read_only: READONLY_HINT,
+  busy: "插件正忙，请稍后重试",
+  invalid_changes: "有内容没通过校验，请检查后重试",
+};
+
+function describeError(error) {
+  const text = String((error && error.message) || error || "").trim();
+  return ERROR_TEXT[text] || text || "请求失败";
+}
+
+function applyPanelState(next) {
+  if (!next || typeof next !== "object") return;
+  if (typeof next.surface === "string") state.surface = next.surface;
+  const locked = next.locked === true;
+  if (locked === state.locked) return;
+  state.locked = locked;
+  renderReadonlyNotice();
+  renderAccounts();
+}
+
+function renderReadonlyNotice() {
+  const notice = document.getElementById("readonly-notice");
+  if (notice) {
+    notice.hidden = !state.locked;
+    notice.textContent = state.locked ? READONLY_HINT : "";
+  }
+  document.body.classList.toggle("readonly", state.locked);
+  const create = document.getElementById("create-account");
+  if (create) create.disabled = state.locked;
+  const name = document.getElementById("new-name");
+  if (name) name.readOnly = state.locked;
+}
+
+async function watchPanelState() {
+  const panel = await bridge();
+  if (!panel) return;
+  if (typeof panel.getContext === "function") {
+    try {
+      applyPanelState(await panel.getContext());
+    } catch (_) {
+      applyPanelState({ locked: false });
+    }
+  }
+  if (typeof panel.onStateChange === "function") {
+    try {
+      panel.onStateChange((next) => applyPanelState(next));
+    } catch (_) {
+      /* 旧宿主没有状态订阅，忽略即可 */
+    }
+  }
 }
 
 let panelBridge = null;
@@ -69,7 +134,13 @@ function statusTag(status) {
 
 function renderAccounts() {
   const host = document.getElementById("account-list");
-  if (!state.accounts.length) { host.innerHTML = `<div class="empty">还没有账号，先新建一个。</div>`; return; }
+  if (!state.accounts.length) {
+    host.innerHTML = state.locked
+      ? `<div class="empty">还没有账号。${esc(READONLY_HINT)}</div>`
+      : `<div class="empty">还没有账号，先新建一个。</div>`;
+    return;
+  }
+  const ro = state.locked;
   host.innerHTML = state.accounts.map((account) => {
     const tags = TOKEN_FIELDS.map((field) => {
       const on = account.configured.includes(field);
@@ -78,23 +149,23 @@ function renderAccounts() {
     return `
       <div class="card" data-uid="${esc(account.uid)}">
         <div class="title">
-          <input type="text" class="acc-name" value="${esc(account.name)}" />
-          <label class="muted"><input type="checkbox" class="acc-enabled" ${account.enabled ? "checked" : ""}/> 启用</label>
+          <input type="text" class="acc-name" value="${esc(account.name)}" ${ro ? "readonly" : ""} />
+          <label class="muted"><input type="checkbox" class="acc-enabled" ${account.enabled ? "checked" : ""} ${ro ? "disabled" : ""}/> 启用</label>
           <span class="grow"></span>
-          <button class="btn acc-save">保存</button>
-          <button class="btn danger acc-delete">删除</button>
+          <button class="btn acc-save" ${ro ? "disabled" : ""}>保存</button>
+          <button class="btn danger acc-delete" ${ro ? "disabled" : ""}>删除</button>
         </div>
         <div class="muted" style="margin:6px 0">最近签到：${esc(account.lastSignedOn || "从未")} · UID ${esc(account.uid)}</div>
         <div>${tags}</div>
         <div class="token-grid">
           ${TOKEN_FIELDS.map((field) => `
             <label>${TOKEN_LABELS[field]}</label>
-            <input type="text" class="token-input" data-field="${field}" placeholder="${account.configured.includes(field) ? "已配置，留空则不修改" : "粘贴凭据"}" />
+            <input type="text" class="token-input" data-field="${field}" placeholder="${account.configured.includes(field) ? "已配置，留空则不修改" : "粘贴凭据"}" ${ro ? "disabled" : ""} />
           `).join("")}
           <label>米游社设备 ID</label>
-          <input type="text" class="device-id" placeholder="留空不修改" />
+          <input type="text" class="device-id" placeholder="留空不修改" ${ro ? "disabled" : ""} />
           <label>米游社设备指纹</label>
-          <input type="text" class="device-fp" placeholder="留空不修改" />
+          <input type="text" class="device-fp" placeholder="留空不修改" ${ro ? "disabled" : ""} />
         </div>
       </div>`;
   }).join("");
@@ -102,6 +173,7 @@ function renderAccounts() {
   host.querySelectorAll(".card").forEach((card) => {
     const uid = card.dataset.uid;
     card.querySelector(".acc-save").onclick = async () => {
+      if (state.locked) return toast(READONLY_HINT, true);
       const tokens = {};
       card.querySelectorAll(".token-input").forEach((input) => {
         if (input.value.trim()) tokens[input.dataset.field] = input.value.trim();
@@ -119,15 +191,16 @@ function renderAccounts() {
         await api(`/accounts/${encodeURIComponent(uid)}`, "PATCH", body);
         toast("已保存");
         await loadAccounts();
-      } catch (error) { toast(error.message, true); }
+      } catch (error) { toast(describeError(error), true); }
     };
     card.querySelector(".acc-delete").onclick = async () => {
+      if (state.locked) return toast(READONLY_HINT, true);
       if (!confirm("删除后该账号的凭据也一并消失，确定吗？")) return;
       try {
         await api(`/accounts/${encodeURIComponent(uid)}`, "DELETE");
         toast("已删除");
         await loadAccounts();
-      } catch (error) { toast(error.message, true); }
+      } catch (error) { toast(describeError(error), true); }
     };
   });
   fillAccountSelects();
@@ -238,13 +311,14 @@ document.getElementById("tabs").onclick = (event) => {
 
 document.getElementById("reload").onclick = () => location.reload();
 document.getElementById("create-account").onclick = async () => {
+  if (state.locked) return toast(READONLY_HINT, true);
   const name = document.getElementById("new-name").value.trim();
   try {
     await api("/accounts", "POST", { name });
     document.getElementById("new-name").value = "";
     toast("已新建");
     await loadAccounts();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("run-sign").onclick = async (event) => {
   const button = event.currentTarget;
@@ -252,9 +326,11 @@ document.getElementById("run-sign").onclick = async (event) => {
   try {
     const data = await api("/sign/run", "POST", { force: document.getElementById("force-sign").checked });
     document.getElementById("sign-results").innerHTML = renderSignResults(data.results);
-    document.getElementById("last-result").textContent = `本轮 ${data.results.length} 条：成功 ${data.signed}，跳过 ${data.skipped}，失败 ${data.failed}`;
-    toast(data.message || "签到完成");
-  } catch (error) { toast(error.message, true); }
+    document.getElementById("last-result").textContent = data.results.length
+      ? `本轮 ${data.results.length} 条：成功 ${data.signed}，跳过 ${data.skipped}，失败 ${data.failed}`
+      : data.message || "本轮没有任何签到结果";
+    toast(data.message || "签到完成", !data.results.length);
+  } catch (error) { toast(describeError(error), true); }
   finally { button.disabled = false; }
 };
 document.getElementById("query-notes").onclick = async (event) => {
@@ -263,7 +339,7 @@ document.getElementById("query-notes").onclick = async (event) => {
   try {
     const data = await api("/notes/query", "POST", {});
     renderNotes(data.data || []);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
   finally { button.disabled = false; }
 };
 document.getElementById("query-gacha").onclick = async () => {
@@ -275,7 +351,7 @@ document.getElementById("query-gacha").onclick = async () => {
       page: 1, pageSize: 50,
     });
     renderGacha(data);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("fetch-gacha").onclick = async (event) => {
   const button = event.currentTarget;
@@ -289,7 +365,7 @@ document.getElementById("fetch-gacha").onclick = async (event) => {
     });
     toast(`读取完成：新增 ${data.added} 条，共 ${data.fetched} 条` + (data.warnings?.length ? `\n${data.warnings.join("\n")}` : ""));
     document.getElementById("query-gacha").click();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
   finally { button.disabled = false; }
 };
 document.getElementById("query-token").onclick = async () => {
@@ -306,7 +382,7 @@ document.getElementById("query-token").onclick = async () => {
             }).join("") || `<span class="muted">无</span>`}</td></tr>`).join("")}
         </tbody></table>`
       : `<div class="muted">没有可盘点的账号</div>`;
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("refresh-token").onclick = async () => {
   const accountUid = document.getElementById("token-account").value;
@@ -315,7 +391,7 @@ document.getElementById("refresh-token").onclick = async () => {
     const data = await api("/token/refresh", "POST", { accountUid });
     toast(data.message || "刷新完成");
     document.getElementById("query-token").click();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("login-open").onclick = async () => {
   const phone = document.getElementById("login-phone").value.trim();
@@ -330,7 +406,7 @@ document.getElementById("login-open").onclick = async () => {
       ? "验证码已发送，请查收短信"
       : (sent.message || "验证码未发出，请在设置里配置云码密钥或改用自动验证");
     toast(sent.message || "验证码已发送");
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("login-submit").onclick = async () => {
   const code = document.getElementById("login-code").value.trim();
@@ -340,12 +416,14 @@ document.getElementById("login-submit").onclick = async () => {
     toast("登录成功，凭据已写回账号");
     state.loginSession = "";
     await loadAccounts();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 };
 
 (async function init() {
   await bridge();
+  await watchPanelState();
+  renderReadonlyNotice();
   try {
     await Promise.all([loadAccounts(), loadGames(), loadLastResult()]);
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { toast(describeError(error), true); }
 })();

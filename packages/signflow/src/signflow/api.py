@@ -633,6 +633,34 @@ def _account_out(account) -> AccountOut:
     )
 
 
+def _empty_sign_message() -> str:
+    """解释这一轮为什么一条结果都没有，给出下一步该做什么。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return f"签到没有执行：{reason}"
+    try:
+        accounts = list(facade.accounts())
+    except Exception:
+        logger.opt(exception=True).warning("统计社区账号失败")
+        return "签到没有执行：读取账号失败，请稍后重试"
+
+    if not accounts:
+        return "签到没有执行：还没有添加账号，请先新建账号并填写凭据"
+    enabled = [item for item in accounts if item.enabled]
+    if not enabled:
+        return f"签到没有执行：{len(accounts)} 个账号都没有启用"
+    configured = [item for item in enabled if _account_out(item).configured]
+    if not configured:
+        return (
+            f"签到没有执行：{len(enabled)} 个启用的账号都没有填凭据，"
+            "请先在插件设置页填写"
+        )
+    return (
+        f"签到没有执行：{len(configured)} 个账号今日都已签到，要重跑请勾选「强制签到」"
+    )
+
+
 @router.get(
     "/accounts",
     summary="列出社区账号",
@@ -740,6 +768,9 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
     except Exception:
         logger.opt(exception=True).warning("社区签到失败")
         return SignRunOut(code=500, status="error", message="社区签到失败")
+
+    if not results:
+        return SignRunOut(message=_empty_sign_message())
 
     signed = sum(1 for item in results if item.get("status") == "成功")
     skipped = sum(1 for item in results if item.get("status") == "已签到")
