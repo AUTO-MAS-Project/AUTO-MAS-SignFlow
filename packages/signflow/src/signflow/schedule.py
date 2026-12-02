@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping
-from contextlib import suppress
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -123,27 +122,33 @@ class SignScheduler:
         if handle is None or handle.done():
             return
         handle.cancel()
-        with suppress(asyncio.CancelledError):
+        try:
             await handle
+        except asyncio.CancelledError:
+            pass
+        except Exception as error:  # noqa: BLE001 - 停用不能被循环的残留异常挡住
+            logger.warning(f"自动签到循环退出时异常：{error}")
 
     async def _loop(self) -> None:
         while True:
-            settings = self._plugin.sign_settings()
-            if not settings.enabled:
-                await asyncio.sleep(60)
-                continue
-            await asyncio.sleep(seconds_until_next_run(datetime.now(), settings.time))
             try:
-                results = await self._plugin.run_sign_in()
+                settings = self._plugin.sign_settings()
+                if not settings.enabled:
+                    await asyncio.sleep(60)
+                    continue
+                await asyncio.sleep(
+                    seconds_until_next_run(datetime.now(), settings.time)
+                )
+                results = await self._plugin.run_sign_in(wait=True)
+                if settings.notify and results:
+                    await self._notify(results)
+                # 同一天重复触发时 run_sign_in 会自行跳过已签账号，这里只兜底防止空转。
+                await asyncio.sleep(1)
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - 循环要活着，错误进日志
-                logger.error(f"自动签到执行失败：{error}")
-                continue
-            if settings.notify and results:
-                await self._notify(results)
-            # 同一天重复触发时 run_sign_in 会自行跳过已签账号，这里只兜底防止空转。
-            await asyncio.sleep(1)
+                logger.error(f"自动签到循环异常，60 秒后重试：{error}")
+                await asyncio.sleep(60)
 
     async def _notify(self, results: list[dict[str, object]]) -> None:
         """签到完成后走宿主通知；通知失败只记日志，不影响签到结果。"""

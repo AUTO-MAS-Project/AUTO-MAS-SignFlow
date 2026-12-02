@@ -22,7 +22,7 @@
 
 本模块不重新实现任何上游协议：格式校验交给宿主的 validate_* 函数，刷新交给
 宿主的 refresh_skland_session_credential / refresh_taygedo_credential /
-derive_miyoushe_cookie_token，写回交给 Config.update_game_sign_account。
+derive_miyoushe_cookie_token，写回交给核心插件的 save_credential。
 上游改端点或改字段时，本插件跟着宿主动，不维护第二份协议实现。
 
 凭据原文只在进程内传递：不写日志、不进异常消息、不出现在返回值里。
@@ -183,14 +183,21 @@ async def _refresh_one(platform: str, raw: str, proxy: str | None) -> str:
     raise ValueError(f"{platform}凭据暂不支持自动刷新，请在帐号管理中重新获取")
 
 
-async def _persist(account_uid: str, field: str, raw: str) -> None:
-    """把新凭据写回账号组，走宿主唯一的账号写入口。"""
+async def _persist(
+    account_uid: str, field: str, raw: str, *, expected: str | None = None
+) -> None:
+    """把新凭据写回账号库。
 
-    from auto_mas_core.host.core import Config
+    凭据的唯一真源是核心插件的 ``data/signflow/accounts.json``：宿主配置里
+    早已没有社区账号字段，写宿主只会让轮换后的新值落在一个没人读的地方，
+    下一次签到仍拿着旧 token。``save_credential`` 由核心插件提供，内部会
+    加密落盘并递增 revision。
 
-    await Config.update_game_sign_account(
-        account_uid, {"GameSignAccount": {field: raw}}
-    )
+    ``expected`` 是发起刷新时读到的旧值；核心插件在同一把锁里比较并写回，
+    用户在等待期间改过凭据时抛 ``CredentialConflict``，不覆盖用户的新值。
+    """
+
+    await _community().save_credential(account_uid, field, raw, expected=expected)
 
 
 class TokenFacade:
@@ -233,6 +240,8 @@ class TokenFacade:
         self, account_uid: str, fields: Iterable[str] | None = None
     ) -> dict[str, object]:
         """刷新指定账号的凭据并写回；单个平台失败不影响其他平台。"""
+
+        from signflow.accounts import CredentialConflict
 
         community = _community()
         account = community.account(account_uid)
@@ -277,7 +286,20 @@ class TokenFacade:
                 continue
 
             try:
-                await _persist(account.uid, field, updated)
+                await _persist(
+                    account.uid, field, updated, expected=account.tokens[field]
+                )
+            except CredentialConflict:
+                # 用户已改过这个字段：保留用户的新值，只如实报告本次未写回。
+                items.append(
+                    {
+                        "field": field,
+                        "platform": platform,
+                        "refreshed": False,
+                        "message": "刷新期间凭据已被修改，已保留新值，本次结果未写回",
+                    }
+                )
+                continue
             except Exception:
                 # 写回失败不能让用户以为已经好了；上游已消费旧凭据时尤其如此。
                 items.append(

@@ -63,3 +63,8 @@
   .token-grid { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
   .token-grid label { color: var(--muted); font-size: 12px; }
   pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+  .narrow { min-width: 80px; }
+  .narrow-lg { min-width: 110px; }
+  .scroll { overflow: auto; }
+  .mt-6 { margin-top: 6px; }
+  .mt-8 { margin-top: 8px; }

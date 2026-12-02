@@ -22,12 +22,15 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
 | Token 获取 | `signflow.community` | 需要读写账号与凭据 |
 
 签到执行在核心插件内，并对外暴露 `signflow.sign`（方法 `run_sign_in(force)`），
-供 AUTO-MAS 本体后续接线；平台协议实现仍在宿主。
+供 AUTO-MAS 本体接线；六个平台协议实现也随核心插件分发（`signflow/protocols/`），
+宿主不再内置社区协议。
 
 ## 前端在哪里
 
-AUTO-MAS 的动态前端尚未上线，插件页面仍由主程序 `frontend/src/views/gamesign` 维护并随桌面应用构建。
-本仓库只持有插件后端。
+插件自带整页界面：`packages/signflow/src/signflow/ui/`，由 `ui/manifest.json` 声明，
+经宿主插件中心以（`panelApi=1` 的 HTML）内嵌页加载；页面脚本走宿主注入的
+`_host/panel-sdk.js` 调用 `/api/plugin/signflow/*`。宿主主程序的
+`frontend/src/views/gamesign` 已随社区迁移删除。
 
 ## 安装
 
@@ -66,14 +69,15 @@ python -m build --outdir dist packages/signflow
 
 四个包同版本发布（lockstep）：先把四个 `packages/*/pyproject.toml` 的 `version` 与
 `CHANGELOG.md` 一起改到同一版本，再打 `vX.Y.Z` 标签推送，`.github/workflows/publish.yml`
-会在一次作业里依次构建四个包与 `auto-mas-core`，校验元数据后用 PyPI 受信发布统一上传。
+会在一次作业里依次构建四个包，校验元数据后用 PyPI 受信发布统一上传。
 
 首次发布前，仓库维护者需在 PyPI 为 `signflow`、`signflow-notes`、`signflow-gacha`、
 `signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
 仓库侧不需要保存任何 PyPI 密钥。
 
-插件包声明 `auto-mas-core>=5.10.0b1,<6`：从这一版宿主起，账号字段叫 `GameSign_Accounts`，
-SDK 带 `tools_common_community_providers` 门牌，且插件协议版本为 `6`。
+插件包声明 `auto-mas-core>=5.10.0b1,<6`：这一版宿主仍提供插件门牌，插件协议版本为 `6`；
+社区账号字段 `GameSign_Accounts` 已随本插件迁出宿主配置，改由插件自己的
+`data/signflow/accounts.json` 持有。
 
 ## 许可证
 

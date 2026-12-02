@@ -97,14 +97,17 @@ class Plugin(ExtensionPlugin):
 
         return self._facade
 
-    async def run_sign_in(self, force: bool = False) -> list[dict[str, object]]:
+    async def run_sign_in(
+        self, force: bool = False, *, wait: bool = False
+    ) -> list[dict[str, object]]:
         """执行一轮社区签到。
 
         本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；
-        结果列表由调用方决定落盘与展示形式。
+        结果列表由调用方决定落盘与展示形式。`wait` 只给定时触发用：排队等
+        手头那轮跑完，而不是把当天这次机会直接让掉。
         """
 
-        results = await self._sign.run(force=force)
+        results = await self._sign.run(force=force, wait=wait)
         if results:
             self._reports.save(results)
         return results

@@ -37,7 +37,7 @@ import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from auto_mas_core import encrypted
 from pydantic import BaseModel, ConfigDict
@@ -238,24 +238,78 @@ class AccountsStore:
                 return record
         return None
 
+    def _mutate(self, change: Callable[[list[AccountRecord]], bool]) -> bool:
+        """在同一把锁内完成「读 - 改 - 写」，避免并发写丢更新。
+
+        `load()` 与 `save()` 各自加锁，拼起来并不是原子操作：签到期间刷新凭据、
+        UI 同时改账号时会互相覆盖。这里改成整段持锁，`change` 返回是否要落盘。
+        """
+
+        with self._lock:
+            records = self._load_unlocked()
+            if not change(records):
+                return False
+            self._save_unlocked(records)
+            return True
+
     def upsert(self, record: AccountRecord) -> None:
         """按 uid 覆盖或追加一条记录。"""
 
-        records = self.load()
-        for index, existing in enumerate(records):
-            if existing.uid == record.uid:
-                records[index] = record
-                break
-        else:
-            records.append(record)
-        self.save(records)
+        def apply(records: list[AccountRecord]) -> bool:
+            for index, existing in enumerate(records):
+                if existing.uid == record.uid:
+                    records[index] = record
+                    break
+            else:
+                records.append(record)
+            return True
+
+        self._mutate(apply)
 
     def remove(self, account_uid: str) -> bool:
         """删除一条记录；删到了返回 `True`。"""
 
-        records = self.load()
-        remaining = [item for item in records if item.uid != account_uid]
-        if len(remaining) == len(records):
+        def apply(records: list[AccountRecord]) -> bool:
+            remaining = [item for item in records if item.uid != account_uid]
+            if len(remaining) == len(records):
+                return False
+            records[:] = remaining
+            return True
+
+        return self._mutate(apply)
+
+    def update_token(
+        self,
+        account_uid: str,
+        field: str,
+        value: str,
+        *,
+        expected: str | None = None,
+    ) -> str:
+        """按账号与字段写回凭据，返回 `saved` / `unchanged` / `conflict` / `missing`。
+
+        `expected` 给定时做比较写入：只有当前值仍是这次刷新开始时读到的旧值才落盘。
+        刷新等待上游响应期间，用户可能在账号页改掉或清空同一字段；先读后写的比较
+        必须与落盘在同一把锁内完成，否则迟到的刷新结果会盖掉用户刚保存的新值。
+        """
+
+        outcome = {"result": "missing"}
+
+        def apply(records: list[AccountRecord]) -> bool:
+            for index, record in enumerate(records):
+                if record.uid != account_uid:
+                    continue
+                current = record.token(field)
+                if expected is not None and current != expected:
+                    outcome["result"] = "conflict"
+                    return False
+                if current == value:
+                    outcome["result"] = "unchanged"
+                    return False
+                records[index] = record.with_token(field, value)
+                outcome["result"] = "saved"
+                return True
             return False
-        self.save(remaining)
-        return True
+
+        self._mutate(apply)
+        return str(outcome["result"])

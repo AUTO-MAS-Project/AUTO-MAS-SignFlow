@@ -233,3 +233,67 @@ def test_facade_update_rejects_unknown_token_field(tmp_path):
 
     with pytest.raises(ValueError, match="未知凭据字段"):
         facade.update_account(account.uid, tokens={"NotAToken": "x"})
+
+
+def test_store_upsert_is_atomic_under_concurrency(tmp_path):
+    """并发写入不能互相覆盖：读-改-写必须整段持锁。
+
+    旧实现 `load()` 与 `save()` 各自加锁，两个线程交错时会用旧快照覆盖对方刚写
+    的账号。签到期间刷新凭据与 UI 改账号正是这种并发场景。
+    """
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    def write(index: int) -> None:
+        store.upsert(_record(f"acc-{index:02d}"))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write, range(24)))
+
+    assert {record.uid for record in store.load()} == {
+        f"acc-{index:02d}" for index in range(24)
+    }
+
+
+def test_update_token_skips_stale_refresh_result(tmp_path):
+    """比较写入：凭据在刷新期间被改过时拒绝写回，并保留用户的新值。"""
+
+    store = AccountsStore(tmp_path / "accounts.json")
+    store.save([_record(uid="acc-1", token="old")])
+
+    assert (
+        store.update_token("acc-1", "SklandToken", "rotated", expected="old") == "saved"
+    )
+    assert store.load()[0].token("SklandToken") == "rotated"
+
+    assert (
+        store.update_token("acc-1", "SklandToken", "stale", expected="old")
+        == "conflict"
+    )
+    assert store.load()[0].token("SklandToken") == "rotated"
+
+    assert store.update_token("acc-1", "SklandToken", "rotated") == "unchanged"
+    assert store.update_token("missing", "SklandToken", "x") == "missing"
+
+
+def test_save_credential_raises_conflict_when_value_changed(tmp_path):
+    """门面层把存储冲突翻译成明确的异常，调用方据此如实报告。"""
+
+    import asyncio
+
+    from signflow.accounts import CredentialConflict
+
+    facade = CommunityFacade(AccountsStore(tmp_path / "accounts.json"))
+    account = facade.create_account("主号")
+    facade.update_account(account.uid, tokens={"SklandToken": "user-new"})
+
+    with pytest.raises(CredentialConflict):
+        asyncio.run(
+            facade.save_credential(
+                account.uid, "SklandToken", "new", expected="refresh-started-with"
+            )
+        )
+
+    assert facade.account(account.uid).tokens["SklandToken"] == "user-new"

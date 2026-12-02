@@ -34,7 +34,7 @@ from typing import Any
 
 from auto_mas_core.host.utils import UTC8, get_logger
 
-from .accounts import CommunityFacade
+from .accounts import CommunityFacade, CredentialConflict
 from .providers import (
     PROVIDERS,
     SignProvider,
@@ -117,17 +117,38 @@ def all_enabled_platforms_signed(
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
-    __slots__ = ("_accounts",)
+    __slots__ = ("_accounts", "_running")
 
     def __init__(self, accounts: CommunityFacade | None = None) -> None:
         self._accounts = accounts
+        self._running = asyncio.Lock()
 
     def _facade(self) -> CommunityFacade:
         if self._accounts is None:
             self._accounts = _community()
         return self._accounts
 
-    async def run(self, force: bool = False) -> list[dict[str, object]]:
+    async def run(
+        self, force: bool = False, *, wait: bool = False
+    ) -> list[dict[str, object]]:
+        """执行所有已配置平台的签到。
+
+        定时触发与手动 `POST /sign/run` 可能同时到达；宿主原先对同一轮签到自己
+        加了锁，插件接管后必须补上，否则同一账号会被并发签到、轮换凭据也会互相
+        覆盖。手动请求只做快速失败；定时触发传 `wait=True` 排队等锁，否则用户
+        恰好在定时点前手动签到一次，就会把当天自动签到直接推到明天。
+        """
+
+        if wait:
+            async with self._running:
+                return await self._run(force)
+
+        if self._running.locked():
+            raise ValueError("游戏社区签到正在执行，请稍后重试")
+        async with self._running:
+            return await self._run(force)
+
+    async def _run(self, force: bool = False) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
         平台由本地注册表驱动，协议实现仍由宿主的 provider 模块完成。同一账号
@@ -193,8 +214,15 @@ class SignFacade:
                     try:
                         # 更新凭据不重置 LastSignDate；提交失败时事务回滚，可直接重试。
                         await community.save_credential(
-                            account_uid, field, updated_token
+                            account_uid,
+                            field,
+                            updated_token,
+                            expected=tokens.get(field, ""),
                         )
+                    except CredentialConflict:
+                        # 用户在签到期间改了这个字段：保留用户的新值，不算失败。
+                        logger.info(f"[{account_name}] {field}已被用户更新，保留新值")
+                        return True
                     except Exception as error:
                         if attempt + 1 < attempts:
                             logger.warning(

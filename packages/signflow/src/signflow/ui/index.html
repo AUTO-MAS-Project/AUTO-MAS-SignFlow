@@ -68,14 +68,14 @@
       <select id="gacha-game"></select>
       <select id="gacha-account"></select>
       <input type="text" id="gacha-uid" placeholder="游戏 UID（读取时必填）" />
-      <input type="text" id="gacha-pool" placeholder="卡池，如 1（留空全部）" style="min-width:80px" />
+      <input type="text" id="gacha-pool" placeholder="卡池，如 1（留空全部）" class="narrow" />
       <button class="btn primary" id="query-gacha">查询</button>
       <button class="btn" id="fetch-gacha">从官方读取</button>
     </div>
     <div class="muted" id="gacha-summary"></div>
   </div>
   <div class="card"><div id="gacha-pools" class="muted">暂无卡池统计</div></div>
-  <div class="card" style="overflow:auto"><div id="gacha-list" class="muted">暂无记录</div></div>
+  <div class="card scroll"><div id="gacha-list" class="muted">暂无记录</div></div>
 </section>
 
 <section id="tab-token">
@@ -88,13 +88,13 @@
   </div>
   <div class="card">
     <div class="title">库街区短信登录</div>
-    <div class="row" style="margin-top:8px">
+    <div class="row mt-8">
       <input type="tel" id="login-phone" placeholder="手机号" maxlength="11" />
       <button class="btn" id="login-open">发送验证码</button>
-      <input type="text" id="login-code" placeholder="6 位验证码" maxlength="6" style="min-width:110px" />
+      <input type="text" id="login-code" placeholder="6 位验证码" maxlength="6" class="narrow-lg" />
       <button class="btn" id="login-submit">提交登录</button>
     </div>
-    <div class="muted" id="login-hint" style="margin-top:6px">验证码默认由插件自动过极验；失败时按提示在设置里配置云码密钥。</div>
+    <div class="muted mt-6" id="login-hint">验证码默认由插件自动过极验；失败时按提示在设置里配置云码密钥。</div>
   </div>
   <div class="card"><div id="token-list" class="muted">尚未盘点</div></div>
 </section>

@@ -91,7 +91,7 @@ class _IdlePlugin:
 
         return SimpleNamespace(enabled=False, time="08:00", notify=False)
 
-    async def run_sign_in(self, force: bool = False):
+    async def run_sign_in(self, force: bool = False, *, wait: bool = False):
         raise AssertionError("关闭自动签到时不应触发签到")
 
 
@@ -117,3 +117,36 @@ def test_scheduler_does_not_hold_host_background_tasks() -> None:
 
     source = inspect.getsource(SignScheduler)
     assert "background_tasks" not in source
+
+
+def test_scheduler_queues_behind_a_manual_run_instead_of_skipping_today(
+    monkeypatch,
+) -> None:
+    """定时触发撞上手动签到时排队等锁，不能把当天这次机会推到明天。
+
+    回归 #10 审查意见：手动签到占着锁时，定时循环若直接失败并重算下一个定时
+    点，今天已经过点就只剩明天；这里断言定时触发确实带着 wait=True 去排队。
+    """
+
+    calls: list[bool] = []
+
+    class _DuePlugin:
+        def sign_settings(self):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(enabled=True, time="08:00", notify=False)
+
+        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+            calls.append(wait)
+            return []
+
+    monkeypatch.setattr("signflow.schedule.seconds_until_next_run", lambda *_: 0)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_DuePlugin())
+        scheduler.start()
+        await asyncio.sleep(0.05)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert calls == [True]
