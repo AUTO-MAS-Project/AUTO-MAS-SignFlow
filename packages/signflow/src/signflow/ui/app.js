@@ -172,11 +172,21 @@ async function loadLastResult() {
   }
 }
 
+const GAME_LABELS = {
+  genshin: "原神",
+  starrail: "崩坏：星穹铁道",
+  zzz: "绝区零",
+  wuthering: "鸣潮",
+  arknights: "明日方舟",
+  endfield: "明日方舟：终末地",
+};
+
 async function loadGames() {
   const data = await api("/gacha/games");
+  // 后端契约是游戏标识列表（如 "arknights"），不是对象数组。
   state.games = data.games || [];
   document.getElementById("gacha-game").innerHTML = state.games
-    .map((game) => `<option value="${esc(game.id)}">${esc(game.name)}</option>`).join("");
+    .map((game) => `<option value="${esc(game)}">${esc(GAME_LABELS[game] || game)}</option>`).join("");
 }
 
 function renderGacha(data) {

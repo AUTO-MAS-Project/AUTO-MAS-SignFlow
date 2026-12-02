@@ -37,7 +37,7 @@ import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 
 from auto_mas_core import encrypted
 from pydantic import BaseModel, ConfigDict
@@ -238,24 +238,42 @@ class AccountsStore:
                 return record
         return None
 
+    def _mutate(self, change: Callable[[list[AccountRecord]], bool]) -> bool:
+        """在同一把锁内完成「读 - 改 - 写」，避免并发写丢更新。
+
+        `load()` 与 `save()` 各自加锁，拼起来并不是原子操作：签到期间刷新凭据、
+        UI 同时改账号时会互相覆盖。这里改成整段持锁，`change` 返回是否要落盘。
+        """
+
+        with self._lock:
+            records = self._load_unlocked()
+            if not change(records):
+                return False
+            self._save_unlocked(records)
+            return True
+
     def upsert(self, record: AccountRecord) -> None:
         """按 uid 覆盖或追加一条记录。"""
 
-        records = self.load()
-        for index, existing in enumerate(records):
-            if existing.uid == record.uid:
-                records[index] = record
-                break
-        else:
-            records.append(record)
-        self.save(records)
+        def apply(records: list[AccountRecord]) -> bool:
+            for index, existing in enumerate(records):
+                if existing.uid == record.uid:
+                    records[index] = record
+                    break
+            else:
+                records.append(record)
+            return True
+
+        self._mutate(apply)
 
     def remove(self, account_uid: str) -> bool:
         """删除一条记录；删到了返回 `True`。"""
 
-        records = self.load()
-        remaining = [item for item in records if item.uid != account_uid]
-        if len(remaining) == len(records):
-            return False
-        self.save(remaining)
-        return True
+        def apply(records: list[AccountRecord]) -> bool:
+            remaining = [item for item in records if item.uid != account_uid]
+            if len(remaining) == len(records):
+                return False
+            records[:] = remaining
+            return True
+
+        return self._mutate(apply)

@@ -32,6 +32,7 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+import pytest
 import signflow.sign as sign_module
 from auto_mas_core.host.utils import UTC8
 from signflow.sign import SignFacade, all_enabled_platforms_signed
@@ -364,3 +365,47 @@ def test_provider_fan_out_is_bounded(monkeypatch: Any) -> None:
     assert state["peak"] <= sign_module._MAX_CONCURRENT_PROVIDERS
     # 如果信号量写错成串行，peak 会是 1，这条能区分「限流」与「退化」。
     assert state["peak"] > 1
+
+
+def test_run_rejects_concurrent_execution(monkeypatch: Any) -> None:
+    """定时触发与手动签到撞车时，第二个请求快速失败，不并发跑同一批账号。"""
+
+    gate = asyncio.Event()
+
+    async def slow_run(provider: _FakeProvider, token: str, **kwargs: Any) -> _FakeRun:
+        await gate.wait()
+        return _FakeRun(
+            results=[
+                {
+                    "account": "主号/Skland",
+                    "account_uid": "uid-1",
+                    "game": "森空岛",
+                    "platform": "Skland",
+                    "status": "成功",
+                    "reward": "",
+                    "reason": "",
+                }
+            ],
+            platforms=("Skland",),
+        )
+
+    monkeypatch.setattr(
+        sign_module,
+        "get_community_sign_providers",
+        lambda: [_FakeProvider("SklandToken", "森空岛")],
+    )
+    monkeypatch.setattr(sign_module, "run_provider", slow_run)
+
+    facade = SignFacade(
+        _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
+    )
+
+    async def scenario() -> None:
+        first = asyncio.create_task(facade.run())
+        await asyncio.sleep(0.05)
+        with pytest.raises(ValueError, match="正在执行"):
+            await facade.run()
+        gate.set()
+        await first
+
+    asyncio.run(scenario())

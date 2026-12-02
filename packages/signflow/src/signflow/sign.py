@@ -117,10 +117,11 @@ def all_enabled_platforms_signed(
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
-    __slots__ = ("_accounts",)
+    __slots__ = ("_accounts", "_running")
 
     def __init__(self, accounts: CommunityFacade | None = None) -> None:
         self._accounts = accounts
+        self._running = asyncio.Lock()
 
     def _facade(self) -> CommunityFacade:
         if self._accounts is None:
@@ -128,6 +129,19 @@ class SignFacade:
         return self._accounts
 
     async def run(self, force: bool = False) -> list[dict[str, object]]:
+        """执行所有已配置平台的签到。
+
+        定时触发与手动 `POST /sign/run` 可能同时到达；宿主原先对同一轮签到自己
+        加了锁，插件接管后必须补上，否则同一账号会被并发签到、轮换凭据也会互相
+        覆盖。这里只做快速失败，不排队：重复请求应当明确告知稍后再试。
+        """
+
+        if self._running.locked():
+            raise ValueError("游戏社区签到正在执行，请稍后重试")
+        async with self._running:
+            return await self._run(force)
+
+    async def _run(self, force: bool = False) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
         平台由本地注册表驱动，协议实现仍由宿主的 provider 模块完成。同一账号

@@ -22,7 +22,7 @@
 
 本模块不重新实现任何上游协议：格式校验交给宿主的 validate_* 函数，刷新交给
 宿主的 refresh_skland_session_credential / refresh_taygedo_credential /
-derive_miyoushe_cookie_token，写回交给 Config.update_game_sign_account。
+derive_miyoushe_cookie_token，写回交给核心插件的 save_credential。
 上游改端点或改字段时，本插件跟着宿主动，不维护第二份协议实现。
 
 凭据原文只在进程内传递：不写日志、不进异常消息、不出现在返回值里。
@@ -184,13 +184,15 @@ async def _refresh_one(platform: str, raw: str, proxy: str | None) -> str:
 
 
 async def _persist(account_uid: str, field: str, raw: str) -> None:
-    """把新凭据写回账号组，走宿主唯一的账号写入口。"""
+    """把新凭据写回账号库。
 
-    from auto_mas_core.host.core import Config
+    凭据的唯一真源是核心插件的 ``data/signflow/accounts.json``：宿主配置里
+    早已没有社区账号字段，写宿主只会让轮换后的新值落在一个没人读的地方，
+    下一次签到仍拿着旧 token。``save_credential`` 由核心插件提供，内部会
+    加密落盘并递增 revision。
+    """
 
-    await Config.update_game_sign_account(
-        account_uid, {"GameSignAccount": {field: raw}}
-    )
+    await _community().save_credential(account_uid, field, raw)
 
 
 class TokenFacade:

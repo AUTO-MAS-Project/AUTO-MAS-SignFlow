@@ -233,3 +233,25 @@ def test_facade_update_rejects_unknown_token_field(tmp_path):
 
     with pytest.raises(ValueError, match="未知凭据字段"):
         facade.update_account(account.uid, tokens={"NotAToken": "x"})
+
+
+def test_store_upsert_is_atomic_under_concurrency(tmp_path):
+    """并发写入不能互相覆盖：读-改-写必须整段持锁。
+
+    旧实现 `load()` 与 `save()` 各自加锁，两个线程交错时会用旧快照覆盖对方刚写
+    的账号。签到期间刷新凭据与 UI 改账号正是这种并发场景。
+    """
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    def write(index: int) -> None:
+        store.upsert(_record(f"acc-{index:02d}"))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(write, range(24)))
+
+    assert {record.uid for record in store.load()} == {
+        f"acc-{index:02d}" for index in range(24)
+    }

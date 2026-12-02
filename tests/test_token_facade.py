@@ -82,6 +82,11 @@ class _Community:
 
         return ""
 
+    async def save_credential(self, account_uid: str, field: str, value: str) -> None:
+        """核心插件的凭据写回；记下来供断言使用。"""
+
+        self.persisted.append((account_uid, field, value))
+
 
 class _Registry:
     """宿主服务表的替身：require 返回「调用后得到门面」的方法。"""
@@ -301,3 +306,14 @@ def test_refresh_only_touches_requested_fields(monkeypatch) -> None:
     asyncio.run(TokenFacade().refresh("a", ["SklandToken", "KuroToken"]))
 
     assert seen == ["森空岛"]
+
+
+def test_persist_writes_through_core_plugin_account_store(monkeypatch) -> None:
+    """凭据刷新必须写进核心插件的账号库；宿主配置早已没有社区账号字段。"""
+
+    community = _Community([_Account("a")])
+    _patch(monkeypatch, community)
+
+    asyncio.run(credentials._persist("a", "TaygedoToken", "rotated"))
+
+    assert community.persisted == [("a", "TaygedoToken", "rotated")]

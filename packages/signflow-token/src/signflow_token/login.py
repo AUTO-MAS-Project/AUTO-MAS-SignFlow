@@ -84,13 +84,13 @@ def _kuro_field(community: Any) -> str:
 
 
 async def _persist(account_uid: str, field_name: str, credential: str) -> None:
-    """把登录结果写回账号组。"""
+    """把登录结果写回账号库。
 
-    from auto_mas_core.host.core import Config
+    与 ``credentials._persist`` 同因：宿主配置不再是凭据真源，必须走核心
+    插件的 ``save_credential``，否则登录成功也只在内存里生效。
+    """
 
-    await Config.update_game_sign_account(
-        account_uid, {"GameSignAccount": {field_name: credential}}
-    )
+    await _community().save_credential(account_uid, field_name, credential)
 
 
 class LoginFacade:
