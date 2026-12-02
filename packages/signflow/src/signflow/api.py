@@ -37,6 +37,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .metadata import FEATURE_SERVICES, describe
+
 __all__ = ["require_host_ui", "router"]
 
 router = APIRouter(prefix="/api/plugin/signflow", tags=["游戏社区"])
@@ -630,6 +632,51 @@ def _account_out(account) -> AccountOut:
         enabled=account.enabled,
         lastSignedOn=account.last_signed_on,
         configured=sorted(name for name, value in account.tokens.items() if value),
+    )
+
+
+class MetadataOut(OutBase):
+    """插件能力清单：页面渲染平台与操作的唯一来源。"""
+
+    credentials: list[dict[str, object]] = Field(
+        default_factory=list, description="按注册表顺序列出的平台能力"
+    )
+    features: dict[str, str] = Field(
+        default_factory=dict, description="附属能力可用性：ready / unavailable"
+    )
+
+
+def _feature_availability() -> dict[str, bool]:
+    """逐个探测附属插件是否已启用；没装不是错误，只在清单里标成不可用。"""
+
+    availability: dict[str, bool] = {}
+    for name, service in FEATURE_SERVICES:
+        try:
+            Plugin.services.require(service)
+        except PluginError:
+            availability[name] = False
+        except Exception:
+            logger.opt(exception=True).warning("探测附属插件服务失败")
+            availability[name] = False
+        else:
+            availability[name] = True
+    return availability
+
+
+@router.get(
+    "/metadata",
+    summary="读取插件能力清单",
+    response_model=MetadataOut,
+    dependencies=_readable,
+)
+async def get_metadata() -> MetadataOut:
+    """页面只按这里给出的平台与操作渲染，不在前端写死平台名。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return MetadataOut(code=400, status="error", message=reason)
+    return MetadataOut(
+        message="能力清单已就绪", **describe(facade, _feature_availability())
     )
 
 

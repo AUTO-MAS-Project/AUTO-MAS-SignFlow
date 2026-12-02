@@ -129,6 +129,7 @@ def test_all_routes_carry_the_guard() -> None:
         "/api/plugin/signflow/token/login/submit",
         "/api/plugin/signflow/accounts",
         "/api/plugin/signflow/accounts/{account_uid}",
+        "/api/plugin/signflow/metadata",
         "/api/plugin/signflow/sign/run",
         "/api/plugin/signflow/sign/result",
     }

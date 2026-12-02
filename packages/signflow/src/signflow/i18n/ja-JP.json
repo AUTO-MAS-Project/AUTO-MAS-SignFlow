@@ -1,8 +1,6 @@
 {
   "plugins.signflow.market.name": "SignFlow ゲームコミュニティ",
   "plugins.signflow.market.summary": "ゲームコミュニティのコアプラグイン。毎日サインイン、アカウント管理、コミュニティ API を担い、関連プラグインにデータ窓口を提供します。",
-  "plugins.signflow.config.cache.title": "コミュニティデータのキャッシュ",
-  "plugins.signflow.config.cache.activityTtl": "デイリーノートのキャッシュ有効期間（秒）",
   "plugins.signflow.config.Cache.label": "コミュニティデータのキャッシュ",
   "plugins.signflow.config.Cache.ActivityTtlSeconds.label": "デイリーノートのキャッシュ有効期間（秒）",
   "plugins.signflow.config.Sign.label": "毎日サインイン",
@@ -12,13 +10,13 @@
   "plugins.signflow.config.Sign.RunOnStartup.label": "プラグイン有効化直後に一度サインインする",
   "plugins.signflow.panel.platform.skland": "Skland",
   "plugins.signflow.panel.platform.miyoushe": "Miyoushe",
-  "plugins.signflow.panel.platform.cloud_genshin": "クラウド原神",
-  "plugins.signflow.panel.platform.kuro": "Kuro Games",
+  "plugins.signflow.panel.platform.cloud_genshin": "Cloud Genshin",
+  "plugins.signflow.panel.platform.kuro": "Kuro BBS",
   "plugins.signflow.panel.platform.taygedo": "Taygedo",
   "plugins.signflow.panel.target.skland": "Skland",
   "plugins.signflow.panel.target.miyoushe": "Miyoushe",
-  "plugins.signflow.panel.target.cloud_genshin": "クラウド原神",
-  "plugins.signflow.panel.target.kuro": "Kuro Games",
+  "plugins.signflow.panel.target.cloud_genshin": "Cloud Genshin",
+  "plugins.signflow.panel.target.kuro": "Kuro BBS",
   "plugins.signflow.panel.target.taygedo": "Taygedo",
-  "plugins.signflow.panel.target.cloud_yihuan": "クラウド異環"
+  "plugins.signflow.panel.target.cloud_yihuan": "Cloud NTE"
 }
