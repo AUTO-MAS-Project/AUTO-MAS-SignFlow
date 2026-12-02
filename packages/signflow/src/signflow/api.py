@@ -37,6 +37,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .metadata import (
+    FEATURE_SERVICES,
+    UNAVAILABLE,
+    FeatureState,
+    describe,
+    feature_names,
+)
+
 __all__ = ["require_host_ui", "router"]
 
 router = APIRouter(prefix="/api/plugin/signflow", tags=["游戏社区"])
@@ -51,9 +59,13 @@ def require_host_ui(request: Request) -> None:
     """校验写请求确实来自本机宿主界面。
 
     宿主桥转发 `panel.request` 时会带上 `X-Plugin-Ui-Provider/Activation/Page`，
-    但宿主自己的页面不发这些头，所以这里只做「带了就必须自洽」的校验：来源端口
-    不是本机、Origin 不是本机、面板身份指向别的插件，或只给了部分头，一律拒绝。
-    这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
+    但宿主自己的页面不发这些头，所以这里只做「带了就必须齐全自洽」的校验：来源
+    端口不是本机、Origin 不是本机、面板身份指向别的插件，或三个头只给了一部分，
+    一律拒绝。
+
+    这只是防御性收窄，**不构成授权边界**：头是调用方自己填的，本机进程照样能
+    伪造。真正的面板身份校验在宿主侧（`X-Plugin-Ui-Activation` 对应的激活会话），
+    这里的作用是让跨站页面与漏带身份的调用尽早失败，而不是替宿主做鉴权。
     """
 
     client = request.client
@@ -69,6 +81,9 @@ def require_host_ui(request: Request) -> None:
     page = request.headers.get("x-plugin-ui-page", "")
     if provider and provider != _PLUGIN_ID:
         raise HTTPException(status_code=403, detail="面板身份与插件不符")
+    if provider and not (activation and page):
+        # 宿主桥三个头一起发；只带 Provider 说明不是它，或者被别的程序拼过。
+        raise HTTPException(status_code=403, detail="面板身份不完整")
     if not provider and (activation or page):
         raise HTTPException(status_code=403, detail="缺少面板身份")
 
@@ -630,6 +645,66 @@ def _account_out(account) -> AccountOut:
         enabled=account.enabled,
         lastSignedOn=account.last_signed_on,
         configured=sorted(name for name, value in account.tokens.items() if value),
+    )
+
+
+class MetadataOut(OutBase):
+    """插件能力清单：页面渲染平台与操作的唯一来源。"""
+
+    credentials: list[dict[str, object]] = Field(
+        default_factory=list, description="按注册表顺序列出的平台能力"
+    )
+    features: dict[str, FeatureState] = Field(
+        default_factory=dict, description="附属能力可用性：ready / unavailable"
+    )
+
+
+def _feature_availability() -> dict[str, bool]:
+    """逐个探测附属插件是否已启用；没装不是错误，只在清单里标成不可用。"""
+
+    availability: dict[str, bool] = {}
+    for name, service in FEATURE_SERVICES:
+        try:
+            Plugin.services.require(service)
+        except PluginError:
+            # 附属插件没装是常态，不是错误；带上服务名，排查时不必猜是哪一个。
+            logger.debug(f"附属插件服务未启用：{service}")
+            availability[name] = False
+        except Exception:
+            # 服务名必须出现在日志里：清单把能力标成不可用时，只有这句能说明
+            # 是哪个服务出的问题。
+            logger.opt(exception=True).warning(f"探测附属插件服务失败：{service}")
+            availability[name] = False
+        else:
+            availability[name] = True
+    return availability
+
+
+@router.get(
+    "/metadata",
+    summary="读取插件能力清单",
+    response_model=MetadataOut,
+    dependencies=_readable,
+)
+async def get_metadata() -> MetadataOut:
+    """页面只按这里给出的平台与操作渲染，不在前端写死平台名。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        # 错误分支也把三个能力的名字填满：页面只按 features 的键渲染入口，
+        # 键缺失和「不可用」是两回事，缺键会让页面以为这份清单是另一版形状。
+        return MetadataOut(
+            code=400,
+            status="error",
+            message=reason,
+            features={name: UNAVAILABLE for name in feature_names()},
+        )
+
+    payload = describe(facade, _feature_availability())
+    return MetadataOut(
+        message="能力清单已就绪",
+        credentials=payload["credentials"],
+        features=payload["features"],
     )
 
 

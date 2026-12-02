@@ -1,8 +1,6 @@
 {
   "plugins.signflow.market.name": "SignFlow Community",
   "plugins.signflow.market.summary": "Core community plugin: sign-in, account management and community APIs, plus the community data facade for companion plugins.",
-  "plugins.signflow.config.cache.title": "Community data cache",
-  "plugins.signflow.config.cache.activityTtl": "Daily note cache TTL (seconds)",
   "plugins.signflow.config.Cache.label": "Community data cache",
   "plugins.signflow.config.Cache.ActivityTtlSeconds.label": "Daily note cache TTL (seconds)",
   "plugins.signflow.config.Sign.label": "Daily sign-in",
@@ -13,12 +11,12 @@
   "plugins.signflow.panel.platform.skland": "Skland",
   "plugins.signflow.panel.platform.miyoushe": "Miyoushe",
   "plugins.signflow.panel.platform.cloud_genshin": "Cloud Genshin",
-  "plugins.signflow.panel.platform.kuro": "Kuro Games",
+  "plugins.signflow.panel.platform.kuro": "Kuro BBS",
   "plugins.signflow.panel.platform.taygedo": "Taygedo",
   "plugins.signflow.panel.target.skland": "Skland",
   "plugins.signflow.panel.target.miyoushe": "Miyoushe",
   "plugins.signflow.panel.target.cloud_genshin": "Cloud Genshin",
-  "plugins.signflow.panel.target.kuro": "Kuro Games",
+  "plugins.signflow.panel.target.kuro": "Kuro BBS",
   "plugins.signflow.panel.target.taygedo": "Taygedo",
-  "plugins.signflow.panel.target.cloud_yihuan": "Cloud Yihuan"
+  "plugins.signflow.panel.target.cloud_yihuan": "Cloud NTE"
 }

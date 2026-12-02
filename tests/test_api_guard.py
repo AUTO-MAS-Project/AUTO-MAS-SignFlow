@@ -91,6 +91,31 @@ def test_partial_panel_headers_are_rejected() -> None:
         require_host_ui(_request(headers={"X-Plugin-Ui-Page": "gamesign"}))
 
 
+def test_provider_without_session_is_rejected() -> None:
+    """只带 Provider 却没有 Activation/Page：宿主桥三个头从来是一起发的。"""
+
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(_request(headers={"X-Plugin-Ui-Provider": "signflow"}))
+
+    assert error.value.status_code == 403
+
+
+def test_provider_without_page_is_rejected() -> None:
+    """少了 Page 就说不清请求来自哪个面板页面，同样拒绝。"""
+
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(
+            _request(
+                headers={
+                    "X-Plugin-Ui-Provider": "signflow",
+                    "X-Plugin-Ui-Activation": "activation",
+                }
+            )
+        )
+
+    assert error.value.status_code == 403
+
+
 def test_complete_panel_identity_passes() -> None:
     """宿主桥转发的完整身份可以放行。"""
 
@@ -103,6 +128,34 @@ def test_complete_panel_identity_passes() -> None:
             }
         )
     )
+
+
+def test_empty_identity_headers_are_treated_as_absent() -> None:
+    """空串头等同没带：宿主不会发空值，把空串当身份只会误伤直连页面。"""
+
+    require_host_ui(
+        _request(
+            headers={
+                "X-Plugin-Ui-Provider": "",
+                "X-Plugin-Ui-Activation": "",
+                "X-Plugin-Ui-Page": "",
+            }
+        )
+    )
+
+    # 只填了 Activation/Page、Provider 是空串：仍然是「不完整的面板身份」。
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(
+            _request(
+                headers={
+                    "X-Plugin-Ui-Provider": "",
+                    "X-Plugin-Ui-Activation": "activation",
+                    "X-Plugin-Ui-Page": "gamesign",
+                }
+            )
+        )
+
+    assert error.value.status_code == 403
 
 
 def test_all_routes_carry_the_guard() -> None:
@@ -129,6 +182,7 @@ def test_all_routes_carry_the_guard() -> None:
         "/api/plugin/signflow/token/login/submit",
         "/api/plugin/signflow/accounts",
         "/api/plugin/signflow/accounts/{account_uid}",
+        "/api/plugin/signflow/metadata",
         "/api/plugin/signflow/sign/run",
         "/api/plugin/signflow/sign/result",
     }
