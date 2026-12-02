@@ -18,7 +18,7 @@
 - 新增插件设置 `Sign.RunOnStartup`：插件启用（含宿主启动时自动启用）后立即签到一轮，对应宿主旧版 `ToolsConfig.GameSign.RunOnStartup`，自动签到本身的「同一账号每天只签一次」约束照旧。
 - 核心插件新增自带的整页界面 `ui/index.html`（账号、签到、便笺、抽卡、Token 五个页签）：随包分发 `ui/manifest.json` 挂到宿主 `settings` 与 `tools` 两个 surface，页面经宿主面板桥 `panel.request` 调用 `/api/plugin/signflow/*`，脱离宿主时回退到直连同源路由。
 - 新增平台注册表 `signflow.platforms`：`PlatformSpec` 记下平台 id、凭据字段、词表键与可签到目标，`SignTarget` 记下一个签到目标。平台与目标解耦，一份凭据可以签多个目标（塔吉多同时签塔吉多与云异环，米游社 Cookie 同时签米游社与云原神）；便笺按目标取凭据改走 `platform_for_target()`，不必各维护一张平台表。
-- 新增能力清单接口 `GET /api/plugin/signflow/metadata`：按注册表顺序给出每个平台的凭据字段、词表键、可签到目标与当前可用操作，并标注便笺、抽卡、token 三个附属能力是否可用。清单不读账号文件、不访问上游、不返回任何凭据内容，页面据此渲染，不再把平台名写死在前端。
+- 新增能力清单接口 `GET /api/plugin/signflow/metadata`：按注册表顺序给出每个平台的凭据字段、词表键、可签到目标与当前可用操作，并标注便笺、抽卡、token 三个附属能力是否可用。清单不读账号文件、不访问上游、不返回任何凭据内容，页面据此渲染，不再把平台名写死在前端。取不到核心插件时清单仍按同一形状返回三个能力的名字（全部不可用），页面不必为错误分支单独适配。
 
 ### Changed
 

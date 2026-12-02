@@ -131,7 +131,10 @@ def test_describe_never_reads_the_account_file(tmp_path, monkeypatch) -> None:
     def _boom(self):
         raise AssertionError("能力清单不该读账号文件")
 
+    # load() 只是加锁外壳，真正的读取在 _load_unlocked()：只守住外壳的话，
+    # 清单里悄悄调用内层函数仍然读得到文件。
     monkeypatch.setattr(AccountsStore, "load", _boom)
+    monkeypatch.setattr(AccountsStore, "_load_unlocked", _boom)
 
     assert describe(_facade(tmp_path), {})["credentials"]
 
@@ -148,9 +151,29 @@ def test_label_keys_exist_in_every_locale(locale: str) -> None:
 
 
 def test_feature_names_and_services_line_up() -> None:
-    """能力名与探测用的服务名按同一顺序排列。"""
+    """能力名与探测用的服务名按同一顺序排列，改一处漏一处会在这里炸。"""
 
-    assert len(feature_names()) == len(feature_services()) == len(FEATURE_SERVICES)
+    assert feature_names() == tuple(name for name, _ in FEATURE_SERVICES)
+    assert feature_services() == tuple(service for _, service in FEATURE_SERVICES)
+
+
+def test_feature_services_are_declared_by_the_companion_plugins() -> None:
+    """服务名是跨包的字符串契约：附属插件改名而清单没跟，能力会永远不可用。
+
+    这里直接问三个附属插件声明了哪些服务，而不是各抄一份常量——抄的那份永远
+    会跟着清单一起过期。
+    """
+
+    from signflow_gacha.plugin import Plugin as Gacha
+    from signflow_notes.plugin import Plugin as Notes
+    from signflow_token.plugin import Plugin as Token
+
+    declared: set[str] = set()
+    for plugin in (Notes, Gacha, Token):
+        declared.update(plugin.provides_services)
+
+    missing = [service for service in feature_services() if service not in declared]
+    assert not missing, f"清单探测的服务没有插件提供：{missing}"
 
 
 class _Services:
@@ -209,3 +232,26 @@ def test_metadata_route_reports_missing_core(monkeypatch, tmp_path) -> None:
     assert result.code == 400
     assert result.message == "游戏社区核心插件未启用"
     assert result.credentials == []
+    # 错误分支的 features 也要三个键齐全，别让页面以为形状变了。
+    assert result.features == {
+        "notes": UNAVAILABLE,
+        "gacha": UNAVAILABLE,
+        "token": UNAVAILABLE,
+    }
+
+
+def test_metadata_route_never_touches_the_account_store(monkeypatch, tmp_path) -> None:
+    """走一遍端点确认整条链路都不读账号文件（含 _load_unlocked）。"""
+
+    from auto_mas_core import Plugin
+
+    def _boom(self):
+        raise AssertionError("能力清单不该读账号文件")
+
+    monkeypatch.setattr(AccountsStore, "load", _boom)
+    monkeypatch.setattr(AccountsStore, "_load_unlocked", _boom)
+    monkeypatch.setattr(Plugin, "services", _Services(_facade(tmp_path)), raising=False)
+
+    from signflow.api import get_metadata
+
+    assert asyncio.run(get_metadata()).code == 200

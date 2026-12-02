@@ -130,6 +130,34 @@ def test_complete_panel_identity_passes() -> None:
     )
 
 
+def test_empty_identity_headers_are_treated_as_absent() -> None:
+    """空串头等同没带：宿主不会发空值，把空串当身份只会误伤直连页面。"""
+
+    require_host_ui(
+        _request(
+            headers={
+                "X-Plugin-Ui-Provider": "",
+                "X-Plugin-Ui-Activation": "",
+                "X-Plugin-Ui-Page": "",
+            }
+        )
+    )
+
+    # 只填了 Activation/Page、Provider 是空串：仍然是「不完整的面板身份」。
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(
+            _request(
+                headers={
+                    "X-Plugin-Ui-Provider": "",
+                    "X-Plugin-Ui-Activation": "activation",
+                    "X-Plugin-Ui-Page": "gamesign",
+                }
+            )
+        )
+
+    assert error.value.status_code == 403
+
+
 def test_all_routes_carry_the_guard() -> None:
     """读写端点都要挂守卫，防止以后加路由时漏掉。"""
 

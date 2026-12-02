@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Literal, TypedDict
 
 from .accounts import CommunityFacade
 from .platforms import PLATFORMS, PlatformSpec
@@ -37,6 +38,8 @@ __all__ = [
     "FEATURE_SERVICES",
     "READY",
     "UNAVAILABLE",
+    "FeatureState",
+    "MetadataPayload",
     "describe",
     "feature_names",
     "feature_services",
@@ -44,6 +47,9 @@ __all__ = [
 
 READY = "ready"
 UNAVAILABLE = "unavailable"
+
+# 清单里每个附属能力只有这两种取值，页面按它决定入口是否可点。
+FeatureState = Literal["ready", "unavailable"]
 
 # 附属插件没装属于正常状态（用户按需安装），清单里如实标注，页面据此隐藏入口。
 FEATURE_SERVICES: tuple[tuple[str, str], ...] = (
@@ -80,9 +86,20 @@ def _credential(spec: PlatformSpec, actions: tuple[str, ...]) -> dict[str, objec
     }
 
 
+class MetadataPayload(TypedDict):
+    """`describe()` 的返回形状。
+
+    端点按字段名逐项取用，不走 `**payload` 展开：给这份字典改名时，类型检查
+    和调用点会一起报错，而不是等某个请求进来才 500。
+    """
+
+    credentials: list[dict[str, object]]
+    features: dict[str, FeatureState]
+
+
 def describe(
     facade: CommunityFacade | None, available: Mapping[str, bool]
-) -> dict[str, object]:
+) -> MetadataPayload:
     """拼出能力清单。
 
     `facade` 只用来问「哪个平台现在能做什么」，取不到时平台与目标照旧列出，

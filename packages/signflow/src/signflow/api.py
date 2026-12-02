@@ -37,7 +37,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from .metadata import FEATURE_SERVICES, describe
+from .metadata import (
+    FEATURE_SERVICES,
+    UNAVAILABLE,
+    FeatureState,
+    describe,
+    feature_names,
+)
 
 __all__ = ["require_host_ui", "router"]
 
@@ -55,7 +61,11 @@ def require_host_ui(request: Request) -> None:
     宿主桥转发 `panel.request` 时会带上 `X-Plugin-Ui-Provider/Activation/Page`，
     但宿主自己的页面不发这些头，所以这里只做「带了就必须齐全自洽」的校验：来源
     端口不是本机、Origin 不是本机、面板身份指向别的插件，或三个头只给了一部分，
-    一律拒绝。这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
+    一律拒绝。
+
+    这只是防御性收窄，**不构成授权边界**：头是调用方自己填的，本机进程照样能
+    伪造。真正的面板身份校验在宿主侧（`X-Plugin-Ui-Activation` 对应的激活会话），
+    这里的作用是让跨站页面与漏带身份的调用尽早失败，而不是替宿主做鉴权。
     """
 
     client = request.client
@@ -644,7 +654,7 @@ class MetadataOut(OutBase):
     credentials: list[dict[str, object]] = Field(
         default_factory=list, description="按注册表顺序列出的平台能力"
     )
-    features: dict[str, str] = Field(
+    features: dict[str, FeatureState] = Field(
         default_factory=dict, description="附属能力可用性：ready / unavailable"
     )
 
@@ -657,9 +667,13 @@ def _feature_availability() -> dict[str, bool]:
         try:
             Plugin.services.require(service)
         except PluginError:
+            # 附属插件没装是常态，不是错误；带上服务名，排查时不必猜是哪一个。
+            logger.debug(f"附属插件服务未启用：{service}")
             availability[name] = False
         except Exception:
-            logger.opt(exception=True).warning("探测附属插件服务失败")
+            # 服务名必须出现在日志里：清单把能力标成不可用时，只有这句能说明
+            # 是哪个服务出的问题。
+            logger.opt(exception=True).warning(f"探测附属插件服务失败：{service}")
             availability[name] = False
         else:
             availability[name] = True
@@ -677,9 +691,20 @@ async def get_metadata() -> MetadataOut:
 
     facade, reason = _community_facade()
     if facade is None:
-        return MetadataOut(code=400, status="error", message=reason)
+        # 错误分支也把三个能力的名字填满：页面只按 features 的键渲染入口，
+        # 键缺失和「不可用」是两回事，缺键会让页面以为这份清单是另一版形状。
+        return MetadataOut(
+            code=400,
+            status="error",
+            message=reason,
+            features={name: UNAVAILABLE for name in feature_names()},
+        )
+
+    payload = describe(facade, _feature_availability())
     return MetadataOut(
-        message="能力清单已就绪", **describe(facade, _feature_availability())
+        message="能力清单已就绪",
+        credentials=payload["credentials"],
+        features=payload["features"],
     )
 
 
