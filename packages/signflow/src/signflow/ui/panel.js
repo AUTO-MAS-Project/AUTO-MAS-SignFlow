@@ -3,7 +3,7 @@
  * 所有网络请求都走 panel.request，避免插件自己记一套宿主地址。 */
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue } = globalThis.__AUTO_MAS_HOST__;
-  const { computed, defineComponent, h, onMounted, ref } = vue;
+  const { computed, defineComponent, h, onMounted, onUnmounted, ref } = vue;
   const QRCode = globalThis.__AUTO_MAS_HOST__.antd?.QRCode || null;
 
   const FALLBACK_FIELDS = [
@@ -672,6 +672,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           danger: true,
         });
         if (!answer?.confirmed) return;
+        manageSaving.value = true;
         try {
           await api("DELETE", `/accounts/${encodeURIComponent(account.uid)}`);
           notify(t(props.panel, "panel.accounts.deleted", "账号已删除"));
@@ -681,6 +682,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           if (gachaAccount.value === account.uid) gachaAccount.value = "";
         } catch (error) {
           notify(messageOf(error), true);
+        } finally {
+          manageSaving.value = false;
         }
       }
 
@@ -1088,7 +1091,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 class: "sf-btn sf-btn-danger-ghost",
                 type: "button",
                 disabled: manageSaving.value,
-                onClick: () => { closeManage(true); removeAccount(account); },
+                onClick: () => removeAccount(account),
               }, t(props.panel, "panel.common.delete", "删除")),
               h("div", { class: "sf-drawer-foot-actions" }, [
                 h("button", { class: "sf-btn", type: "button", disabled: manageSaving.value, onClick: () => closeManage() }, t(props.panel, "panel.common.cancel", "取消")),
@@ -1533,6 +1536,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         await loadCore();
         if (feature("gacha") === "ready") await loadGachaGames();
         if (feature("token") === "ready") await loadTokenStatus();
+      });
+
+      onUnmounted(() => {
+        // 离开页面时清掉扫码计时器并作废当前轮次，避免在途异常继续排下一次。
+        resetCredentialLogin();
       });
 
       return () => {

@@ -35,6 +35,9 @@ const instrumentedPanelSource = panelSource.replace(
         submitSmsLogin,
         resetCredentialLogin,
         updateSmsPhone,
+        removeAccount,
+        startQrLogin,
+        qrStatus,
       });
 
       onMounted(async () => {`,
@@ -49,6 +52,7 @@ function deferred() {
 
 function createHarness() {
   let captured = null;
+  let unmounted = null;
   globalThis.__SIGNFLOW_TEST_HOOK__ = value => { captured = value; };
   globalThis.__AUTO_MAS_HOST__ = {
     vue: {
@@ -56,6 +60,7 @@ function createHarness() {
       defineComponent: options => options,
       h: () => null,
       onMounted: () => {},
+      onUnmounted: callback => { unmounted = callback; },
       ref: value => ({ value }),
     },
   };
@@ -72,6 +77,7 @@ function createHarness() {
     busy: { value: false },
     t: key => key,
     notify: (level, message) => notifications.push({ level, message }),
+    confirm: async () => ({ confirmed: false }),
     request: async (method, path, body) => {
       requests.push({ method, path, body });
       if (path === "/token/login/open") {
@@ -81,6 +87,9 @@ function createHarness() {
       }
       if (path === "/token/login/send") {
         return { ok: true, data: { sent: true, message: "sent" } };
+      }
+      if (path === "/token/qr/create") {
+        return { ok: true, data: { ticket: "ticket-1", device: "device-1", qr_url: "qr://1" } };
       }
       if (path === "/token/login/submit") {
         return { ok: true, data: { message: "saved", uid: body.accountUid, field: "KuroToken" } };
@@ -99,7 +108,7 @@ function createHarness() {
     { uid: "b", name: "B", enabled: true, configured: [] },
   ];
   captured.state.managedDraft.value = { name: "A", tokens: {}, deviceId: "", deviceFp: "" };
-  return { hook: captured, requests, openRequests, notifications };
+  return { hook: captured, requests, openRequests, notifications, panel, unmounted };
 }
 
 function openSmsAs(harness, uid) {
@@ -176,4 +185,51 @@ test("表单里的会话不属于当前账号时，前端拒绝提交", async ()
   await harness.hook.submitSmsLogin();
   assert.equal(harness.hook.state.loginError.value, "验证码会话已失效，请重新发送");
   assert.equal(harness.requests.some(item => item.path === "/token/login/submit"), false);
+});
+
+test("取消删除时保留抽屉里的未保存修改", async () => {
+  const harness = createHarness();
+  openSmsAs(harness, "a");
+  harness.hook.state.managedDraft.value = {
+    ...harness.hook.state.managedDraft.value,
+    name: "改名但未保存",
+  };
+
+  await harness.hook.removeAccount({ uid: "a" });
+
+  assert.equal(harness.hook.state.managedUid.value, "a");
+  assert.equal(harness.hook.state.managedDraft.value.name, "改名但未保存");
+  assert.equal(harness.requests.some(item => item.method === "DELETE"), false);
+});
+
+test("卸载面板时清掉扫码计时器并作废旧轮次", async () => {
+  const harness = createHarness();
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextTimer = 1;
+  globalThis.setTimeout = callback => {
+    const timer = nextTimer++;
+    timers.set(timer, callback);
+    return timer;
+  };
+  globalThis.clearTimeout = timer => { timers.delete(timer); };
+
+  try {
+    await harness.hook.startQrLogin("SklandToken");
+    assert.equal(timers.size, 1);
+    const latePoll = [...timers.values()][0];
+
+    assert.ok(harness.unmounted, "组件没有注册 onUnmounted");
+    harness.unmounted();
+    assert.equal(timers.size, 0);
+
+    // 卸载后才回来的轮询回调不能再排下一次。
+    latePoll();
+    await Promise.resolve();
+    assert.equal(timers.size, 0);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
 });
