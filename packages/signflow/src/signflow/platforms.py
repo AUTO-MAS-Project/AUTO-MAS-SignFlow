@@ -46,6 +46,7 @@ __all__ = [
     "PLATFORMS_BY_ID",
     "PlatformSpec",
     "SignTarget",
+    "platform_for_target",
     "platform_for_token_field",
     "resolve_platform_id",
 ]
@@ -61,13 +62,20 @@ class SignTarget:
 
 @dataclass(frozen=True)
 class PlatformSpec:
-    """一个社区平台的静态描述。"""
+    """一个社区平台的静态描述。
+
+    `legacy` 标出「只对拆包前的老用户有意义」的平台：云原神的凭据字段是旧版
+    留下的，新用户的米游社 Cookie 本身就签云原神（见 `sign.py` 里把米游社
+    凭据填进 `CloudGenshinToken` 的那一步）。这类字段为空不该显示成「未配置」，
+    页面对它只做弱提示。
+    """
 
     platform_id: str
     token_field: str
     display_name: str
     label_key: str
     targets: tuple[SignTarget, ...]
+    legacy: bool = False
 
     def target(self, target_id: str) -> SignTarget | None:
         """按目标 id 取目标；没登记时返回 `None`。"""
@@ -76,12 +84,22 @@ class PlatformSpec:
             (item for item in self.targets if item.target_id == target_id), None
         )
 
+    def signs(self, target_id: str) -> bool:
+        """判断这份凭据能不能签某个目标。"""
+
+        return self.target(target_id) is not None
+
 
 # 平台能签到哪些目标。键是新平台必须登记的东西：漏登记会在导入时直接报错，
 # 而不是悄悄签不到任何游戏。
 _TARGETS: dict[str, tuple[SignTarget, ...]] = {
     "skland": (SignTarget("skland", "panel.target.skland"),),
-    "miyoushe": (SignTarget("miyoushe", "panel.target.miyoushe"),),
+    # 米游社的 Cookie 既签米游社也签云原神：`sign.py` 每轮把米游社凭据填进
+    # `CloudGenshinToken` 再去跑云原神，两份目标共享同一份凭据。
+    "miyoushe": (
+        SignTarget("miyoushe", "panel.target.miyoushe"),
+        SignTarget("cloud_genshin", "panel.target.cloud_genshin"),
+    ),
     "cloud_genshin": (SignTarget("cloud_genshin", "panel.target.cloud_genshin"),),
     "kuro": (SignTarget("kuro", "panel.target.kuro"),),
     "taygedo": (
@@ -89,6 +107,10 @@ _TARGETS: dict[str, tuple[SignTarget, ...]] = {
         SignTarget("cloud_yihuan", "panel.target.cloud_yihuan"),
     ),
 }
+
+
+# 只对老用户有意义的平台：字段为空是常态，不是配置缺失。
+_LEGACY: frozenset[str] = frozenset({"cloud_genshin"})
 
 
 def _targets_for(platform_id: str) -> tuple[SignTarget, ...]:
@@ -112,6 +134,7 @@ def _build() -> tuple[PlatformSpec, ...]:
             display_name=provider.log_name,
             label_key=f"panel.platform.{provider.platform_id}",
             targets=_targets_for(provider.platform_id),
+            legacy=provider.platform_id in _LEGACY,
         )
         for provider in PROVIDERS
     )
@@ -122,6 +145,21 @@ PLATFORMS: tuple[PlatformSpec, ...] = _build()
 PLATFORMS_BY_ID: dict[str, PlatformSpec] = {
     spec.platform_id: spec for spec in PLATFORMS
 }
+
+
+def platform_for_target(target_id: str) -> PlatformSpec | None:
+    """按签到目标 id 取能签它的平台；没登记时返回 `None`。
+
+    一个目标可能被多份凭据覆盖（云原神既能被云原神旧字段签，也能被米游社
+    Cookie 签），这里按注册表顺序返回第一个，调用方要挑「用户手上有的那份」
+    时请自己遍历 `PLATFORMS`。传中文平台名或显示名请用 `resolve_platform_id`。
+    """
+
+    key = str(target_id).strip()
+    for spec in PLATFORMS:
+        if spec.signs(key):
+            return spec
+    return None
 
 
 def platform_for_token_field(token_field: str) -> PlatformSpec | None:

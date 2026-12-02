@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 
 import pytest
@@ -137,7 +138,14 @@ def test_status_lists_every_registered_field(monkeypatch) -> None:
         spec.token_field for spec in PLATFORMS
     ]
     assert all(item["configured"] is False for item in row["items"])
-    assert all(item["message"] == "尚未配置" for item in row["items"])
+    # 云原神的旧字段留空是常态（米游社凭据已经覆盖），文案要跟其它平台区分开。
+    assert [item["legacy"] for item in row["items"]] == [
+        spec.legacy for spec in PLATFORMS
+    ]
+    assert [item["message"] for item in row["items"] if not item["legacy"]] == [
+        "尚未配置"
+    ] * len([spec for spec in PLATFORMS if not spec.legacy])
+    assert "米游社凭据已覆盖" in str(row["items"][2]["message"])
 
 
 def test_status_filters_by_account_ids(monkeypatch) -> None:
@@ -244,6 +252,8 @@ def test_refresh_writes_back_updated_credential(monkeypatch) -> None:
             "field": "SklandToken",
             "platformId": "skland",
             "platform": "森空岛",
+            "labelKey": "panel.platform.skland",
+            "legacy": False,
             "refreshed": True,
             "message": "凭据已更新",
         }
@@ -278,6 +288,62 @@ def test_refresh_keeps_going_after_one_platform_fails(monkeypatch) -> None:
     assert [item["refreshed"] for item in items] == [False, True]
     assert "上游拒绝请求" in str(items[0]["message"])
     assert persisted == [("a", "TaygedoToken", "新")]
+
+
+def test_refresh_skips_platforms_without_a_refresh_endpoint(monkeypatch) -> None:
+    """云原神没有刷新端点，刷新全部时跳过它，而不是整单失败。"""
+
+    account = _Account("a", tokens={"SklandToken": "old", "CloudGenshinToken": "旧"})
+    _patch(monkeypatch, _Community([account]))
+
+    refreshed: list[str] = []
+
+    async def fake_refresh(
+        spec: PlatformSpec | None, raw: str, proxy: str | None
+    ) -> str:
+        assert spec is not None
+        refreshed.append(spec.platform_id)
+        return "new"
+
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
+    monkeypatch.setattr(credentials, "_persist", fake_persist)
+
+    items = asyncio.run(TokenFacade().refresh("a"))["items"]
+
+    assert refreshed == ["skland"]
+    assert [item["field"] for item in items] == ["SklandToken"]
+
+
+def test_refresh_reports_when_no_credential_supports_refresh(monkeypatch) -> None:
+    """只配了云原神旧字段时要说「暂不支持刷新」，不能说成「还没配凭据」。"""
+
+    account = _Account("a", tokens={"CloudGenshinToken": "旧"})
+    _patch(monkeypatch, _Community([account]))
+
+    with pytest.raises(ValueError, match="暂不支持自动刷新"):
+        asyncio.run(TokenFacade().refresh("a"))
+
+
+def test_register_actions_failure_does_not_break_plugin_enable(
+    monkeypatch, caplog
+) -> None:
+    """登记失败只该少几个按钮，不该让整个 Token 插件启用不了。"""
+
+    class _Broken(_Community):
+        def register_platform_actions(self, owner: str, actions) -> None:
+            raise RuntimeError("门面不在")
+
+    _patch(monkeypatch, _Broken([_Account("a")]))
+
+    with caplog.at_level(logging.WARNING):
+        credentials.register_actions()
+
+    assert "登记平台操作失败" in caplog.text
 
 
 def test_refresh_skips_persist_when_value_unchanged(monkeypatch) -> None:

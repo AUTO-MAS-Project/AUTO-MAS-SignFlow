@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -83,7 +84,13 @@ class CommunityFacade:
     附属插件通过 `requires` 依赖该服务名后再取用。
     """
 
-    __slots__ = ("_actions", "_note_cache_ttl", "_revision", "_store")
+    __slots__ = (
+        "_actions",
+        "_actions_lock",
+        "_note_cache_ttl",
+        "_revision",
+        "_store",
+    )
 
     def __init__(
         self,
@@ -98,6 +105,9 @@ class CommunityFacade:
         # 平台 id -> 登记它的插件 -> 该插件提供的操作。按插件分桶是为了让
         # 附属插件停用时一次撤干净，也让重复启用不会叠出重复按钮。
         self._actions: dict[str, dict[str, tuple[str, ...]]] = {}
+        # 登记发生在插件启用/停用（事件循环线程），读取发生在处理请求时；
+        # 两者不保证同线程，翻字典时加锁，避免并发下抛 RuntimeError。
+        self._actions_lock = threading.Lock()
 
     @property
     def store(self) -> AccountsStore:
@@ -191,12 +201,17 @@ class CommunityFacade:
                 if text and text not in merged:
                     merged.append(text)
             table[resolve_platform_id(platform)] = tuple(merged)
-        self._actions[name] = table
+
+        # 按平台合并而不是整表替换：同一个插件可能分几次登记不同平台
+        # （先启用的能力先登记），整表替换会把先前登记的平台悄悄抹掉。
+        with self._actions_lock:
+            self._actions[name] = {**self._actions.get(name, {}), **table}
 
     def unregister_platform_actions(self, owner: str) -> None:
         """撤销某插件登记的全部操作；没登记过是空操作。"""
 
-        self._actions.pop(str(owner).strip(), None)
+        with self._actions_lock:
+            self._actions.pop(str(owner).strip(), None)
 
     def platform_actions(self) -> dict[str, tuple[str, ...]]:
         """返回当前各平台可用的操作，跨插件汇总，键是平台 id。
@@ -205,14 +220,22 @@ class CommunityFacade:
         分别由两个插件提供，页面拿到的仍是这个平台的全集。
         """
 
+        with self._actions_lock:
+            tables = list(self._actions.values())
+
         merged: dict[str, list[str]] = {}
-        for table in self._actions.values():
+        for table in tables:
             for platform_id, items in table.items():
                 bucket = merged.setdefault(platform_id, [])
                 for action in items:
                     if action not in bucket:
                         bucket.append(action)
-        return {platform_id: tuple(items) for platform_id, items in merged.items()}
+
+        # 按平台注册表顺序输出：同一份数据每次渲染的键序都一样，页面不会因为
+        # 字典插入顺序抖动而重新排列按钮；注册表之外的平台排在后面。
+        order = {spec.platform_id: index for index, spec in enumerate(PLATFORMS)}
+        ordered = sorted(merged, key=lambda item: (order.get(item, len(order)), item))
+        return {platform_id: tuple(merged[platform_id]) for platform_id in ordered}
 
     def actions_for(self, platform: str) -> tuple[str, ...]:
         """取单个平台当前可用的操作；未登记或没插件提供时返回空元组。"""

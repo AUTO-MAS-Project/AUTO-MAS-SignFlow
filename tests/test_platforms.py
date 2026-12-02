@@ -22,6 +22,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from signflow import providers
 from signflow.accounts import CommunityFacade
@@ -29,9 +32,21 @@ from signflow.accounts_store import AccountsStore
 from signflow.platforms import (
     PLATFORMS,
     PLATFORMS_BY_ID,
+    platform_for_target,
     platform_for_token_field,
     resolve_platform_id,
 )
+
+# 词表与源码同包，按包目录定位，避免测试依赖安装路径。
+_I18N = (
+    Path(__file__).resolve().parent.parent
+    / "packages"
+    / "signflow"
+    / "src"
+    / "signflow"
+    / "i18n"
+)
+_LANGUAGES = ("zh-CN", "en-US", "ja-JP")
 
 
 def _facade(tmp_path) -> CommunityFacade:
@@ -80,12 +95,41 @@ def test_taygedo_credential_signs_two_targets() -> None:
     ]
 
 
+def test_miyoushe_credential_also_signs_cloud_genshin() -> None:
+    """米游社 Cookie 同时签米游社与云原神：漏掉云原神会让老用户以为没配凭据。"""
+
+    spec = PLATFORMS_BY_ID["miyoushe"]
+
+    assert [target.target_id for target in spec.targets] == [
+        "miyoushe",
+        "cloud_genshin",
+    ]
+    assert spec.signs("cloud_genshin")
+    assert not spec.signs("kuro")
+
+
 def test_other_platforms_sign_a_single_target() -> None:
     """一凭据一目标的平台，目标 id 与平台 id 同名。"""
 
-    for platform_id in ("skland", "miyoushe", "cloud_genshin", "kuro"):
+    for platform_id in ("skland", "cloud_genshin", "kuro"):
         spec = PLATFORMS_BY_ID[platform_id]
         assert [target.target_id for target in spec.targets] == [platform_id]
+
+
+def test_cloud_genshin_is_the_only_legacy_platform() -> None:
+    """云原神的旧字段对新用户是空的，页面要弱提示而不是报「未配置」。"""
+
+    assert [spec.platform_id for spec in PLATFORMS if spec.legacy] == ["cloud_genshin"]
+
+
+def test_platform_for_target_finds_a_credential_that_covers_it() -> None:
+    """便笺按目标取凭据时不该再自己维护一张平台表。"""
+
+    assert platform_for_target("cloud_yihuan") is PLATFORMS_BY_ID["taygedo"]
+    # 云原神有两份凭据能签，按注册表顺序给出第一个；调用方要挑用户手上那份
+    # 时自己遍历 PLATFORMS。
+    assert platform_for_target("cloud_genshin") is PLATFORMS_BY_ID["miyoushe"]
+    assert platform_for_target("bilibili") is None
 
 
 def test_target_lookup_ignores_unknown_ids() -> None:
@@ -144,15 +188,57 @@ def test_registered_actions_merge_across_plugins(tmp_path) -> None:
     assert facade.actions_for("kuro") == ()
 
 
-def test_re_enabling_replaces_instead_of_stacking(tmp_path) -> None:
-    """重复启用同一个插件不能让按钮翻倍，登记按插件名覆盖。"""
+def test_re_enabling_replaces_only_the_platforms_it_touches(tmp_path) -> None:
+    """同一插件分几次登记不同平台时，先前登记的平台不能被整表覆盖抹掉。"""
 
     facade = _facade(tmp_path)
 
     facade.register_platform_actions("signflow.token", {"skland": ["refresh"]})
     facade.register_platform_actions("signflow.token", {"kuro": ["sms_login"]})
 
-    assert facade.platform_actions() == {"kuro": ("sms_login",)}
+    assert facade.platform_actions() == {
+        "skland": ("refresh",),
+        "kuro": ("sms_login",),
+    }
+
+    # 同一平台再登记一次仍是覆盖，不会叠成 ("refresh", "refresh")。
+    facade.register_platform_actions("signflow.token", {"skland": ["refresh"]})
+
+    assert facade.actions_for("skland") == ("refresh",)
+
+
+def test_action_keys_follow_the_registry_order(tmp_path) -> None:
+    """页面按返回的键序渲染按钮，登记顺序不该让按钮位置来回跳。"""
+
+    facade = _facade(tmp_path)
+
+    facade.register_platform_actions("signflow.login", {"kuro": ["sms_login"]})
+    facade.register_platform_actions("signflow.token", {"taygedo": ["refresh"]})
+    facade.register_platform_actions("signflow.login", {"skland": ["sms_login"]})
+
+    assert list(facade.platform_actions()) == ["skland", "kuro", "taygedo"]
+
+
+def test_platform_and_target_labels_exist_in_every_language() -> None:
+    """注册表下发的键必须三语齐全，否则页面上会露出裸 id。"""
+
+    catalogs = {
+        language: json.loads((_I18N / f"{language}.json").read_text(encoding="utf-8"))
+        for language in _LANGUAGES
+    }
+    keys = {language: set(catalog) for language, catalog in catalogs.items()}
+
+    for spec in PLATFORMS:
+        expected = {
+            f"plugins.signflow.{spec.label_key}",
+            *(f"plugins.signflow.{target.label_key}" for target in spec.targets),
+        }
+        for language, language_keys in keys.items():
+            missing = expected - language_keys
+            assert not missing, f"{language} 缺少 {sorted(missing)}"
+
+    # 三份词表键集必须一致，避免只补一门的漏译跑到线上。
+    assert keys["zh-CN"] == keys["en-US"] == keys["ja-JP"]
 
 
 def test_registration_requires_an_owner(tmp_path) -> None:

@@ -32,6 +32,7 @@ derive_miyoushe_cookie_token，写回交给核心插件的 save_credential。
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
     from signflow.platforms import PlatformSpec
 
 __all__ = ["TokenFacade"]
+
+logger = logging.getLogger(__name__)
 
 
 def _community() -> Any:
@@ -95,18 +98,24 @@ def _item(spec: PlatformSpec | None, field: str, raw: str) -> dict[str, object]:
 
     platform_id = spec.platform_id if spec is not None else ""
     display = spec.display_name if spec is not None else ""
+    legacy = spec.legacy if spec is not None else False
     item: dict[str, object] = {
         "field": field,
         "platformId": platform_id,
         "platform": display,
         "labelKey": spec.label_key if spec is not None else "",
+        "legacy": legacy,
         "configured": bool(raw),
         "checked": True,
         "valid": False,
     }
 
     if not raw:
-        item["message"] = "尚未配置"
+        # 云原神的旧字段留空是常态：米游社 Cookie 已经覆盖了同一个签到目标，
+        # 说成「尚未配置」会让用户以为少配了一样东西。
+        item["message"] = (
+            "旧版字段，留空即可（米游社凭据已覆盖云原神）" if legacy else "尚未配置"
+        )
         return item
 
     validator = _validators().get(platform_id)
@@ -136,6 +145,8 @@ def _refresh_item(
         "field": field,
         "platformId": spec.platform_id if spec is not None else "",
         "platform": spec.display_name if spec is not None else "",
+        "labelKey": spec.label_key if spec is not None else "",
+        "legacy": spec.legacy if spec is not None else False,
         "refreshed": refreshed,
         "message": message,
     }
@@ -232,9 +243,28 @@ SUPPORTED_ACTIONS: dict[str, tuple[str, ...]] = {
 
 
 def register_actions() -> None:
-    """把本插件能提供的操作登记到核心门面；插件启用时调用。"""
+    """把本插件能提供的操作登记到核心门面；插件启用时调用。
 
-    _community().register_platform_actions("signflow.token", SUPPORTED_ACTIONS)
+    登记失败只记日志：核心门面不在时页面至多少几个按钮，不该让整个 Token
+    插件（凭据状态、刷新、短信登录）都启用不了。
+    """
+
+    try:
+        _community().register_platform_actions("signflow.token", SUPPORTED_ACTIONS)
+    except Exception as error:  # noqa: BLE001 - 登记失败不该挡住插件启用
+        logger.warning(f"登记平台操作失败，页面将不显示刷新/登录入口：{error}")
+
+
+def _can_refresh(spec: PlatformSpec | None) -> bool:
+    """判断这个平台的凭据能不能走「刷新」这一操作。
+
+    云原神与库街区的凭据没有可用的刷新端点：它们的字段照样在状态里列出，
+    但不该出现在刷新范围里，否则「刷新全部」会每轮抛一次 ValueError。
+    """
+
+    if spec is None:
+        return False
+    return "refresh" in SUPPORTED_ACTIONS.get(spec.platform_id, ())
 
 
 def unregister_actions() -> None:
@@ -291,15 +321,22 @@ class TokenFacade:
         if account is None:
             raise ValueError("请选择一个已保存的社区账号")
 
+        specs = {spec.token_field: spec for spec in community.platform_specs()}
         configured = [
             item for item in community.token_fields() if account.tokens.get(item)
         ]
         requested = list(fields) if fields else configured
-        targets = [item for item in requested if account.tokens.get(item)]
+        targets = [
+            item
+            for item in requested
+            if account.tokens.get(item) and _can_refresh(specs.get(item))
+        ]
         if not targets:
-            raise ValueError("该账号还没有可刷新的凭据")
-
-        specs = {spec.token_field: spec for spec in community.platform_specs()}
+            raise ValueError(
+                "该账号的凭据暂不支持自动刷新"
+                if configured
+                else "该账号还没有可刷新的凭据"
+            )
         proxy = community.proxy()
         items: list[dict[str, object]] = []
         for field in targets:
