@@ -63,9 +63,15 @@ class ProviderRun:
 
 @dataclass(frozen=True)
 class SignProvider:
-    """签到平台的账号字段、日志名与执行入口。"""
+    """签到平台的账号字段、日志名与执行入口。
+
+    `platform_id` 是这个平台的稳定标识，页面、API 与附属插件都按它说话；
+    `log_name` 只用来拼日志与人读的提示。两者分开，改名或翻译显示名时
+    不用动协议、存储与接口。
+    """
 
     token_field: str
+    platform_id: str
     log_name: str
     runner: ProviderRunner
     resolve_platforms: PlatformResolver
@@ -263,6 +269,7 @@ def _platform_error_game(platform: str) -> ErrorGameResolver:
 
 SKLAND_PROVIDER = SignProvider(
     token_field="SklandToken",
+    platform_id="skland",
     log_name="森空岛",
     runner=_run_skland_provider,
     resolve_platforms=_single_platform("森空岛"),
@@ -270,6 +277,7 @@ SKLAND_PROVIDER = SignProvider(
 )
 MIYOUSHE_PROVIDER = SignProvider(
     token_field="MiyousheToken",
+    platform_id="miyoushe",
     log_name="米游社",
     runner=_run_miyoushe_provider,
     resolve_platforms=_single_platform("米游社"),
@@ -277,6 +285,7 @@ MIYOUSHE_PROVIDER = SignProvider(
 )
 CLOUD_GENSHIN_PROVIDER = SignProvider(
     token_field="CloudGenshinToken",
+    platform_id="cloud_genshin",
     log_name="云原神",
     runner=_run_cloud_genshin_provider,
     resolve_platforms=_single_platform("米游社"),
@@ -284,6 +293,7 @@ CLOUD_GENSHIN_PROVIDER = SignProvider(
 )
 KURO_PROVIDER = SignProvider(
     token_field="KuroToken",
+    platform_id="kuro",
     log_name="库街区",
     runner=_run_kuro_provider,
     resolve_platforms=_single_platform("库街区"),
@@ -291,6 +301,7 @@ KURO_PROVIDER = SignProvider(
 )
 TAYGEDO_PROVIDER = SignProvider(
     token_field="TaygedoToken",
+    platform_id="taygedo",
     log_name="塔吉多",
     runner=_run_taygedo_provider,
     resolve_platforms=_resolve_taygedo_platforms,

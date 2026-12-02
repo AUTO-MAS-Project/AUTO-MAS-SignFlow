@@ -59,7 +59,7 @@ class _Community:
     def token_field(self, platform: str) -> str:
         """库街区对应的凭据字段名。"""
 
-        assert platform == "库街区"
+        assert platform == "kuro"
         return "KuroToken"
 
     def proxy(self) -> str:

@@ -285,7 +285,7 @@ def test_save_credential_raises_conflict_when_value_changed(tmp_path):
 
     from signflow.accounts import CredentialConflict
 
-    facade = CommunityFacade(AccountsStore(tmp_path / "accounts.json"))
+    facade = CommunityFacade(store=AccountsStore(tmp_path / "accounts.json"))
     account = facade.create_account("主号")
     facade.update_account(account.uid, tokens={"SklandToken": "user-new"})
 
