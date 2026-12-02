@@ -139,7 +139,7 @@ class SignScheduler:
                 await asyncio.sleep(
                     seconds_until_next_run(datetime.now(), settings.time)
                 )
-                results = await self._plugin.run_sign_in()
+                results = await self._plugin.run_sign_in(wait=True)
                 if settings.notify and results:
                     await self._notify(results)
                 # 同一天重复触发时 run_sign_in 会自行跳过已签账号，这里只兜底防止空转。

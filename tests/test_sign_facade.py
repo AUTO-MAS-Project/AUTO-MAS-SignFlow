@@ -405,7 +405,12 @@ def test_run_rejects_concurrent_execution(monkeypatch: Any) -> None:
         await asyncio.sleep(0.05)
         with pytest.raises(ValueError, match="正在执行"):
             await facade.run()
+        # 定时触发带 wait=True：排队等手头这轮跑完，而不是把今天让掉。
+        waiter = asyncio.create_task(facade.run(wait=True))
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
         gate.set()
         await first
+        assert await waiter
 
     asyncio.run(scenario())

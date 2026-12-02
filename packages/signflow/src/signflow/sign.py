@@ -128,13 +128,20 @@ class SignFacade:
             self._accounts = _community()
         return self._accounts
 
-    async def run(self, force: bool = False) -> list[dict[str, object]]:
+    async def run(
+        self, force: bool = False, *, wait: bool = False
+    ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
         定时触发与手动 `POST /sign/run` 可能同时到达；宿主原先对同一轮签到自己
         加了锁，插件接管后必须补上，否则同一账号会被并发签到、轮换凭据也会互相
-        覆盖。这里只做快速失败，不排队：重复请求应当明确告知稍后再试。
+        覆盖。手动请求只做快速失败；定时触发传 `wait=True` 排队等锁，否则用户
+        恰好在定时点前手动签到一次，就会把当天自动签到直接推到明天。
         """
+
+        if wait:
+            async with self._running:
+                return await self._run(force)
 
         if self._running.locked():
             raise ValueError("游戏社区签到正在执行，请稍后重试")
