@@ -60,8 +60,11 @@ def require_host_ui(request: Request) -> None:
     if client is None or client.host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="此接口只允许本机调用")
 
+    # 打包版客户端用 file:// 加载界面，跨源请求带的 Origin 是字符串 "null"，
+    # 解析不出主机名。这种请求只可能来自本机装出来的客户端；浏览器里其它
+    # 站点发起的跨源写请求会先撞上预检（宿主没有开 CORS），到不了这里。
     origin = request.headers.get("origin", "")
-    if origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
+    if origin and origin != "null" and urlsplit(origin).hostname not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="请求来源不受信任")
 
     provider = request.headers.get("x-plugin-ui-provider", "")
@@ -652,12 +655,18 @@ def _account_out(account) -> AccountOut:
         name=account.name,
         enabled=account.enabled,
         lastSignedOn=account.last_signed_on,
-        configured=sorted(name for name, value in account.tokens.items() if value),
+        configured=sorted(
+            name for name, value in account.tokens.items() if str(value or "").strip()
+        ),
     )
 
 
-def _empty_sign_message() -> str:
-    """解释这一轮为什么一条结果都没有，给出下一步该做什么。"""
+def _empty_sign_message(force: bool = False) -> str:
+    """解释这一轮为什么一条结果都没有，给出下一步该做什么。
+
+    `force` 表示调用方已经勾了强制签到：这时再说「请勾选强制签到」只会让
+    用户更困惑，得换成「重跑过但没有结果」。
+    """
 
     facade, reason = _community_facade()
     if facade is None:
@@ -679,8 +688,14 @@ def _empty_sign_message() -> str:
             f"签到没有执行：{len(enabled)} 个启用的账号都没有填凭据，"
             "请先在插件设置页填写"
         )
+    if force:
+        return (
+            f"签到没有执行：{len(configured)} 个账号强制重跑后仍然没有任何结果，"
+            "凭据可能已失效，请重新获取后再试"
+        )
     return (
-        f"签到没有执行：{len(configured)} 个账号今日都已签到，要重跑请勾选「强制签到」"
+        f"签到没有执行：{len(configured)} 个账号今日都已签到或已尝试过（失败也算一次），"
+        "要重跑请勾选「强制签到」"
     )
 
 
@@ -784,13 +799,19 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
         return SignRunOut(code=500, status="error", message="社区签到失败")
 
     if not results:
-        return SignRunOut(message=_empty_sign_message())
+        return SignRunOut(message=_empty_sign_message(payload.force))
 
     signed = sum(1 for item in results if item.get("status") == "成功")
     skipped = sum(1 for item in results if item.get("status") == "已签到")
     failed = sum(1 for item in results if item.get("status") == "失败")
+    # 「跳过」「风控」这类状态既不算成功也不算失败，单列出来，免得用户看到
+    # 成功 + 已签到 + 失败 小于实际条数时以为漏了。
+    other = len(results) - signed - skipped - failed
+    summary = f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}"
+    if other:
+        summary += f"，其它 {other}"
     return SignRunOut(
-        message=f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}",
+        message=summary,
         results=list(results),
         signed=signed,
         skipped=skipped,

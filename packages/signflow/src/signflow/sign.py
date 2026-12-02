@@ -340,6 +340,13 @@ class SignFacade:
                     await community.mark_signed(account_uid)
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
+                if not force and not all_platforms_signed:
+                    # 全平台失败也记成「今天试过了」，否则定时任务会在同一天里
+                    # 反复重试；用户想立刻补救可以勾「强制签到」重跑。
+                    logger.warning(
+                        f"[{account_name}] 今日已记为尝试过，但所有平台都没签成功："
+                        "可在页面上勾选「强制签到」重试"
+                    )
 
         if not results:
             logger.info(

@@ -67,11 +67,11 @@ def _patch(monkeypatch, services):
     monkeypatch.setattr(Plugin, "services", services, raising=False)
 
 
-def _run(monkeypatch, services):
+def _run(monkeypatch, services, *, force: bool = False):
     """跑端点并返回结果对象。"""
 
     _patch(monkeypatch, services)
-    return asyncio.run(run_sign_in(SignRunIn()))
+    return asyncio.run(run_sign_in(SignRunIn(force=force)))
 
 
 def test_missing_credentials_explains_why_nothing_ran(monkeypatch):
@@ -117,8 +117,53 @@ def test_everything_already_signed_points_at_the_force_switch(monkeypatch):
     )
 
     assert result.message == (
-        "签到没有执行：1 个账号今日都已签到，要重跑请勾选「强制签到」"
+        "签到没有执行：1 个账号今日都已签到或已尝试过（失败也算一次），"
+        "要重跑请勾选「强制签到」"
     )
+
+
+def test_force_run_without_results_stops_pointing_at_the_force_switch(monkeypatch):
+    """用户已经勾了强制签到，再让他勾一次只会显得莫名其妙。"""
+
+    result = _run(
+        monkeypatch,
+        _Services([_Account(uid="a", tokens={"SklandToken": "cookie"})]),
+        force=True,
+    )
+
+    assert result.message == (
+        "签到没有执行：1 个账号强制重跑后仍然没有任何结果，"
+        "凭据可能已失效，请重新获取后再试"
+    )
+    assert "勾选" not in result.message
+
+
+def test_whitespace_token_does_not_count_as_configured(monkeypatch):
+    """只填了空格等于没填：页面与签到必须用同一套判断。"""
+
+    result = _run(
+        monkeypatch,
+        _Services([_Account(uid="a", tokens={"SklandToken": "   "})]),
+    )
+
+    assert "都没有填凭据" in result.message
+
+
+def test_unexpected_statuses_are_counted_separately(monkeypatch):
+    """跳过、风控这类状态既不算成功也不算失败，得单独说明。"""
+
+    results = [
+        {"status": "成功", "account": "a", "platform": "森空岛"},
+        {"status": "跳过", "account": "b", "platform": "云原神"},
+    ]
+    result = _run(
+        monkeypatch,
+        _Services(
+            [_Account(uid="a", tokens={"SklandToken": "cookie"})], results=results
+        ),
+    )
+
+    assert result.message == "签到完成：成功 1，已签到 0，失败 0，其它 1"
 
 
 def test_missing_core_plugin_reports_the_service_name(monkeypatch):

@@ -87,9 +87,15 @@ class CommunityFacade:
     def __init__(
         self,
         note_cache_ttl: Callable[[], float] | None = None,
+        *,
         store: AccountsStore | None = None,
     ) -> None:
-        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。"""
+        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。
+
+        `store` 只能按关键字传：早先的位置参数版本让测试写成
+        `CommunityFacade(AccountsStore(tmp_path / ...))`，值落进 `note_cache_ttl`
+        而存储退回真实数据目录，测试会把账号写进用户的实际账号库。
+        """
 
         self._note_cache_ttl = note_cache_ttl
         self._store = store if store is not None else AccountsStore()

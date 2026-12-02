@@ -77,6 +77,18 @@ def test_loopback_origin_passes() -> None:
     require_host_ui(_request(headers={"Origin": "http://127.0.0.1:5173"}))
 
 
+def test_packaged_client_null_origin_passes() -> None:
+    """打包版客户端用 file:// 加载界面，Origin 是字符串 "null"，不能挡掉。
+
+    实测：Electron 生产包（`loadFile` 载入渲染进程）请求本机接口时
+    `Origin: null`，按主机名解析得到 None，老逻辑会判成「来源不受信任」
+    → 装出来的客户端里签到、保存全部 403。跨站页面发起的写请求要先过
+    预检，而宿主没有开 CORS，落不到这里。
+    """
+
+    require_host_ui(_request(headers={"Origin": "null"}))
+
+
 def test_other_plugin_identity_is_rejected() -> None:
     """面板身份指向别的插件时拒绝，防止跨插件误用写端点。"""
 

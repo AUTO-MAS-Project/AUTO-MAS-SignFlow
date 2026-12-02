@@ -347,7 +347,7 @@ def test_refresh_does_not_overwrite_edit_made_while_waiting(
     from signflow.accounts import CommunityFacade
     from signflow.accounts_store import AccountsStore
 
-    facade = CommunityFacade(AccountsStore(tmp_path / "accounts.json"))
+    facade = CommunityFacade(store=AccountsStore(tmp_path / "accounts.json"))
     account = facade.create_account("主号")
     facade.update_account(account.uid, tokens={"SklandToken": "old"})
     _patch(monkeypatch, facade)

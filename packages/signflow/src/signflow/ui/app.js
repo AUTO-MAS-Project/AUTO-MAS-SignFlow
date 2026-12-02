@@ -31,6 +31,9 @@ const ERROR_TEXT = {
   read_only: READONLY_HINT,
   busy: "插件正忙，请稍后重试",
   invalid_changes: "有内容没通过校验，请检查后重试",
+  not_ready: "插件还没启用完成，请稍后重试",
+  unavailable: "该功能当前不可用，请确认相关插件已启用",
+  invalid_params: "请求参数不合法，请刷新页面后重试",
 };
 
 function describeError(error) {
@@ -68,7 +71,10 @@ async function watchPanelState() {
     try {
       applyPanelState(await panel.getContext());
     } catch (_) {
-      applyPanelState({ locked: false });
+      // 拿不到面板状态时按只读处理：给一个看起来能写、实际会被宿主拒掉的
+      // 界面，比直接说「去设置页填」更糟。
+      applyPanelState({ locked: true });
+      toast("无法确认当前入口的权限，已按只读模式打开", true);
     }
   }
   if (typeof panel.onStateChange === "function") {
@@ -153,6 +159,7 @@ function renderAccounts() {
           <label class="muted"><input type="checkbox" class="acc-enabled" ${account.enabled ? "checked" : ""} ${ro ? "disabled" : ""}/> 启用</label>
           <span class="grow"></span>
           <button class="btn acc-save" ${ro ? "disabled" : ""}>保存</button>
+          <button class="btn acc-clear" ${ro || !account.configured.length ? "disabled" : ""}>清除凭据</button>
           <button class="btn danger acc-delete" ${ro ? "disabled" : ""}>删除</button>
         </div>
         <div class="muted" style="margin:6px 0">最近签到：${esc(account.lastSignedOn || "从未")} · UID ${esc(account.uid)}</div>
@@ -190,6 +197,21 @@ function renderAccounts() {
       try {
         await api(`/accounts/${encodeURIComponent(uid)}`, "PATCH", body);
         toast("已保存");
+        await loadAccounts();
+      } catch (error) { toast(describeError(error), true); }
+    };
+    card.querySelector(".acc-clear").onclick = async () => {
+      if (state.locked) return toast(READONLY_HINT, true);
+      const account = state.accounts.find((item) => item.uid === uid);
+      const fields = (account && account.configured) || [];
+      if (!fields.length) return toast("这个账号还没有已保存的凭据");
+      const labels = fields.map((field) => TOKEN_LABELS[field] || field).join("、");
+      if (!confirm(`将清除已保存的凭据：${labels}。清除后需要重新粘贴，确定吗？`)) return;
+      const tokens = {};
+      fields.forEach((field) => { tokens[field] = ""; });
+      try {
+        await api(`/accounts/${encodeURIComponent(uid)}`, "PATCH", { tokens });
+        toast("已清除凭据");
         await loadAccounts();
       } catch (error) { toast(describeError(error), true); }
     };

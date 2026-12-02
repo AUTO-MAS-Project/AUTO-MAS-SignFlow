@@ -64,9 +64,27 @@ def test_page_reads_the_entry_state():
 
 
 def test_write_actions_are_blocked_in_read_only_entries():
-    """只读入口下保存、删除、新建都必须先挡一道。"""
+    """只读入口下保存、删除、新建、清除凭据都必须先挡一道。"""
 
-    assert _script().count("if (state.locked) return toast(READONLY_HINT, true);") == 3
+    assert _script().count("if (state.locked) return toast(READONLY_HINT, true);") == 4
+
+
+def test_state_probe_fails_closed():
+    """问不到宿主状态时按只读处理，不能默认给一个能写的界面。"""
+
+    source = _script()
+
+    assert "applyPanelState({ locked: true })" in source
+    assert "applyPanelState({ locked: false })" not in source
+
+
+def test_saved_credentials_can_be_cleared():
+    """已保存的凭据必须能在页面上清掉，否则填错一次只能删账号。"""
+
+    source = _script()
+
+    assert "acc-clear" in source
+    assert 'tokens[field] = ""' in source
 
 
 def test_read_only_hint_is_rendered_in_the_page():
