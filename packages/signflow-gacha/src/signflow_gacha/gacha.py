@@ -190,7 +190,7 @@ class GachaFacade:
         if account is None:
             raise ValueError("请选择一个已保存的社区账号")
 
-        token = account.tokens.get(community.token_field("森空岛"), "")
+        token = account.tokens.get(community.token_field("skland"), "")
         if not token:
             raise ValueError("该账号尚未登录森空岛，请先在帐号管理中完成登录")
         return token

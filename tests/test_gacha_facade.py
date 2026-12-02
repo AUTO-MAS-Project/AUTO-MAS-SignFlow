@@ -162,7 +162,7 @@ class _Community:
     def token_field(self, platform: str) -> str:
         """凭据字段名与宿主注册表一致。"""
 
-        assert platform == "森空岛"
+        assert platform == "skland"
         return "SklandToken"
 
 

@@ -17,6 +17,7 @@
 - 森空岛、米游社、库街区、塔吉多、云原神与米游社扫码六个平台协议实现移入核心插件（约 6.2k 行），插件不再经宿主门牌转发。
 - 新增插件设置 `Sign.RunOnStartup`：插件启用（含宿主启动时自动启用）后立即签到一轮，对应宿主旧版 `ToolsConfig.GameSign.RunOnStartup`，自动签到本身的「同一账号每天只签一次」约束照旧。
 - 核心插件新增自带的整页界面 `ui/index.html`（账号、签到、便笺、抽卡、Token 五个页签）：随包分发 `ui/manifest.json` 挂到宿主 `settings` 与 `tools` 两个 surface，页面经宿主面板桥 `panel.request` 调用 `/api/plugin/signflow/*`，脱离宿主时回退到直连同源路由。
+- 新增平台注册表 `signflow.platforms`：`PlatformSpec` 记下平台 id、凭据字段、词表键与可签到目标，`SignTarget` 记下一个签到目标。平台与目标解耦，一份凭据可以签多个目标（塔吉多同时签塔吉多与云异环）。
 
 ### Changed
 
@@ -32,6 +33,9 @@
 - 核心插件下线 `signflow.activity` 服务与对应实现，只保留 `signflow.community`；便笺插件改为依赖账号与凭据门面。
 - 签到并发加上限：一轮最多同时跑 4 个平台请求，多账号时不再一次性把社区接口打满。
 - 抽卡读取的锁按账号拆分：A 账号翻页时 B 账号仍可读取，写回存档仍串行。
+- 平台标识从平台显示名改为稳定 id（`skland` / `miyoushe` / `cloud_genshin` / `kuro` / `taygedo`）：签到分派、凭据查找与词表键都以 id 为准，界面语言变化不再牵动数据层；`signflow.community` 的 `token_field()` 仍认旧的中文平台名，便笺插件等活动定义不受影响。
+- 凭据状态与刷新结果的每条记录新增 `platformId` 与 `labelKey`，`platform` 保留为当前语言的显示名，页面可以只按词表键出文案。
+- 平台可用操作（凭据刷新、库街区短信登录）改由提供方插件自己登记：`signflow.community` 新增 `register_platform_actions` / `unregister_platform_actions` / `platform_actions()`，token 插件启用时登记、停用时撤销；核心插件不再内置「哪个平台能刷新」的对照表，换装附属插件不必改核心。
 
 ### Fixed
 

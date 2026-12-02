@@ -26,12 +26,17 @@ derive_miyoushe_cookie_token，写回交给核心插件的 save_credential。
 上游改端点或改字段时，本插件跟着宿主动，不维护第二份协议实现。
 
 凭据原文只在进程内传递：不写日志、不进异常消息、不出现在返回值里。
+平台一律按核心插件平台注册表里的 id（`skland` / `miyoushe` / ...）寻址，
+显示名与词表键由注册表给，本模块不维护第二份平台清单。
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from signflow.platforms import PlatformSpec
 
 __all__ = ["TokenFacade"]
 
@@ -49,10 +54,10 @@ def _community() -> Any:
 
 
 def _validators() -> dict[str, Callable[[str], object]]:
-    """平台显示名到宿主本地格式校验函数的映射。
+    """平台 id 到宿主本地格式校验函数的映射。
 
-    键取自宿主平台注册表的 log_name。未登记的平台按「暂不支持校验」处理：
-    宿主将来新增平台时这里不会抛 KeyError，状态页仍能把凭据列为已配置。
+    键取自核心插件的平台注册表。未登记的平台按「暂不支持校验」处理：将来
+    新增平台时这里不会抛 KeyError，状态页仍能把凭据列为已配置。
     """
 
     from signflow.protocols import (
@@ -64,11 +69,11 @@ def _validators() -> dict[str, Callable[[str], object]]:
     )
 
     return {
-        "森空岛": skland.validate_skland_credential,
-        "米游社": miyoushe.validate_miyoushe_cookie,
-        "云原神": cloud_genshin.validate_cloud_genshin_token,
-        "库街区": kuro.validate_kuro_credential,
-        "塔吉多": taygedo.validate_taygedo_credential,
+        "skland": skland.validate_skland_credential,
+        "miyoushe": miyoushe.validate_miyoushe_cookie,
+        "cloud_genshin": cloud_genshin.validate_cloud_genshin_token,
+        "kuro": kuro.validate_kuro_credential,
+        "taygedo": taygedo.validate_taygedo_credential,
     }
 
 
@@ -81,50 +86,58 @@ def _wanted(account_ids: Iterable[str] | None) -> set[str] | None:
     return selected or None
 
 
-def _item(platform: str, field: str, raw: str) -> dict[str, object]:
-    """生成单个平台的凭据状态条目。"""
+def _item(spec: PlatformSpec | None, field: str, raw: str) -> dict[str, object]:
+    """生成单个平台的凭据状态条目。
+
+    `spec` 为 `None` 表示账号里有这个字段、平台注册表却没有它：照样列出
+    条目，把平台 id 与词表键留空，由调用方决定怎么展示这条异常。
+    """
+
+    platform_id = spec.platform_id if spec is not None else ""
+    display = spec.display_name if spec is not None else ""
+    item: dict[str, object] = {
+        "field": field,
+        "platformId": platform_id,
+        "platform": display,
+        "labelKey": spec.label_key if spec is not None else "",
+        "configured": bool(raw),
+        "checked": True,
+        "valid": False,
+    }
 
     if not raw:
-        return {
-            "field": field,
-            "platform": platform,
-            "configured": False,
-            "checked": True,
-            "valid": False,
-            "message": "尚未配置",
-        }
+        item["message"] = "尚未配置"
+        return item
 
-    validator = _validators().get(platform)
+    validator = _validators().get(platform_id)
     if validator is None:
         # 平台尚未登记校验实现：明确说没校验，不伪装成通过。
-        return {
-            "field": field,
-            "platform": platform,
-            "configured": True,
-            "checked": False,
-            "valid": False,
-            "message": "该平台暂不支持本地校验",
-        }
+        item["checked"] = False
+        item["message"] = "该平台暂不支持本地校验"
+        return item
 
     try:
         validator(raw)
     except ValueError as error:
-        return {
-            "field": field,
-            "platform": platform,
-            "configured": True,
-            "checked": True,
-            "valid": False,
-            "message": str(error),
-        }
+        item["message"] = str(error)
+        return item
+
+    item["valid"] = True
+    item["message"] = "凭据格式有效"
+    return item
+
+
+def _refresh_item(
+    spec: PlatformSpec | None, field: str, *, refreshed: bool, message: str
+) -> dict[str, object]:
+    """生成单条刷新结果；平台 id 与词表键始终带上，页面不必再查表。"""
 
     return {
         "field": field,
-        "platform": platform,
-        "configured": True,
-        "checked": True,
-        "valid": True,
-        "message": "凭据格式有效",
+        "platformId": spec.platform_id if spec is not None else "",
+        "platform": spec.display_name if spec is not None else "",
+        "refreshed": refreshed,
+        "message": message,
     }
 
 
@@ -171,16 +184,24 @@ async def _refresh_miyoushe(raw: str, proxy: str | None) -> str:
     return miyoushe.merge_miyoushe_cookie_update(raw, f"cookie_token={cookie_token}")
 
 
-async def _refresh_one(platform: str, raw: str, proxy: str | None) -> str:
-    """按平台分派刷新实现；没接通刷新的平台明确报错，不返回原值。"""
+async def _refresh_one(spec: PlatformSpec | None, raw: str, proxy: str | None) -> str:
+    """按平台 id 分派刷新实现；没接通刷新的平台明确报错，不返回原值。
 
-    if platform == "森空岛":
+    只认注册表里的 id；显示名仅用于拼给人看的提示，改了显示名不会刷错平台。
+    `spec` 为 `None` 表示账号里有这个字段、平台注册表却没有它。
+    """
+
+    platform_id = spec.platform_id if spec is not None else ""
+    if platform_id == "skland":
         return await _refresh_skland(raw, proxy)
-    if platform == "米游社":
+    if platform_id == "miyoushe":
         return await _refresh_miyoushe(raw, proxy)
-    if platform == "塔吉多":
+    if platform_id == "taygedo":
         return await _refresh_taygedo(raw, proxy)
-    raise ValueError(f"{platform}凭据暂不支持自动刷新，请在帐号管理中重新获取")
+    display = spec.display_name if spec is not None else ""
+    raise ValueError(
+        f"{display or '该平台'}凭据暂不支持自动刷新，请在帐号管理中重新获取"
+    )
 
 
 async def _persist(
@@ -200,6 +221,32 @@ async def _persist(
     await _community().save_credential(account_uid, field, raw, expected=expected)
 
 
+# 本插件真正接通的平台操作：凭据刷新与库街区短信登录各归各的入口。
+# 登记到核心门面后由 /metadata 之类的接口直接对外宣告，插件停用时一并消失。
+SUPPORTED_ACTIONS: dict[str, tuple[str, ...]] = {
+    "skland": ("refresh",),
+    "miyoushe": ("refresh",),
+    "taygedo": ("refresh",),
+    "kuro": ("sms_login",),
+}
+
+
+def register_actions() -> None:
+    """把本插件能提供的操作登记到核心门面；插件启用时调用。"""
+
+    _community().register_platform_actions("signflow.token", SUPPORTED_ACTIONS)
+
+
+def unregister_actions() -> None:
+    """插件停用时撤销登记：能力随插件消失，页面不该再给出按钮。"""
+
+    try:
+        _community().unregister_platform_actions("signflow.token")
+    except Exception:
+        # 核心插件可能已经先停了，这时没有门面可撤，也没有页面在读。
+        return
+
+
 class TokenFacade:
     """凭据状态与刷新的唯一入口，由 Token 插件暴露为服务。"""
 
@@ -211,7 +258,7 @@ class TokenFacade:
         """按账号组盘点各平台凭据的配置与格式状态。"""
 
         community = _community()
-        platforms = dict(community.platforms())
+        specs = {spec.token_field: spec for spec in community.platform_specs()}
         wanted = _wanted(account_ids)
         fields = community.token_fields()
 
@@ -225,11 +272,7 @@ class TokenFacade:
                     "name": account.name,
                     "enabled": account.enabled,
                     "items": [
-                        _item(
-                            platforms.get(field, ""),
-                            field,
-                            account.tokens.get(field, ""),
-                        )
+                        _item(specs.get(field), field, account.tokens.get(field, ""))
                         for field in fields
                     ],
                 }
@@ -256,32 +299,22 @@ class TokenFacade:
         if not targets:
             raise ValueError("该账号还没有可刷新的凭据")
 
-        platforms = dict(community.platforms())
+        specs = {spec.token_field: spec for spec in community.platform_specs()}
         proxy = community.proxy()
         items: list[dict[str, object]] = []
         for field in targets:
-            platform = platforms.get(field, "")
+            spec = specs.get(field)
             try:
-                updated = await _refresh_one(platform, account.tokens[field], proxy)
+                updated = await _refresh_one(spec, account.tokens[field], proxy)
             except ValueError as error:
                 items.append(
-                    {
-                        "field": field,
-                        "platform": platform,
-                        "refreshed": False,
-                        "message": str(error),
-                    }
+                    _refresh_item(spec, field, refreshed=False, message=str(error))
                 )
                 continue
 
             if updated == account.tokens[field]:
                 items.append(
-                    {
-                        "field": field,
-                        "platform": platform,
-                        "refreshed": True,
-                        "message": "凭据仍然有效",
-                    }
+                    _refresh_item(spec, field, refreshed=True, message="凭据仍然有效")
                 )
                 continue
 
@@ -292,33 +325,28 @@ class TokenFacade:
             except CredentialConflict:
                 # 用户已改过这个字段：保留用户的新值，只如实报告本次未写回。
                 items.append(
-                    {
-                        "field": field,
-                        "platform": platform,
-                        "refreshed": False,
-                        "message": "刷新期间凭据已被修改，已保留新值，本次结果未写回",
-                    }
+                    _refresh_item(
+                        spec,
+                        field,
+                        refreshed=False,
+                        message="刷新期间凭据已被修改，已保留新值，本次结果未写回",
+                    )
                 )
                 continue
             except Exception:
                 # 写回失败不能让用户以为已经好了；上游已消费旧凭据时尤其如此。
                 items.append(
-                    {
-                        "field": field,
-                        "platform": platform,
-                        "refreshed": False,
-                        "message": "刷新成功但写回失败，请重试",
-                    }
+                    _refresh_item(
+                        spec,
+                        field,
+                        refreshed=False,
+                        message="刷新成功但写回失败，请重试",
+                    )
                 )
                 continue
 
             items.append(
-                {
-                    "field": field,
-                    "platform": platform,
-                    "refreshed": True,
-                    "message": "凭据已更新",
-                }
+                _refresh_item(spec, field, refreshed=True, message="凭据已更新")
             )
 
         return {"uid": account.uid, "items": items}

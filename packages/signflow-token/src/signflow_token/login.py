@@ -78,9 +78,9 @@ def _community() -> Any:
 
 
 def _kuro_field(community: Any) -> str:
-    """库街区的凭据字段名由宿主平台注册表给出，这里不写死。"""
+    """库街区的凭据字段名由核心插件平台注册表给出，这里不写死。"""
 
-    return community.token_field("库街区")
+    return community.token_field("kuro")
 
 
 async def _persist(account_uid: str, field_name: str, credential: str) -> None:

@@ -32,12 +32,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore
+from .platforms import PLATFORMS, PLATFORMS_BY_ID, PlatformSpec, resolve_platform_id
 
 __all__ = ["CommunityAccount", "CommunityFacade", "CredentialConflict"]
 
@@ -82,7 +83,7 @@ class CommunityFacade:
     附属插件通过 `requires` 依赖该服务名后再取用。
     """
 
-    __slots__ = ("_note_cache_ttl", "_revision", "_store")
+    __slots__ = ("_actions", "_note_cache_ttl", "_revision", "_store")
 
     def __init__(
         self,
@@ -94,6 +95,9 @@ class CommunityFacade:
         self._note_cache_ttl = note_cache_ttl
         self._store = store if store is not None else AccountsStore()
         self._revision = 0
+        # 平台 id -> 登记它的插件 -> 该插件提供的操作。按插件分桶是为了让
+        # 附属插件停用时一次撤干净，也让重复启用不会叠出重复按钮。
+        self._actions: dict[str, dict[str, tuple[str, ...]]] = {}
 
     @property
     def store(self) -> AccountsStore:
@@ -128,37 +132,92 @@ class CommunityFacade:
             return 300.0
 
     def token_fields(self) -> tuple[str, ...]:
-        """返回宿主登记的全部凭据字段名，顺序与平台注册表一致。"""
+        """返回本插件登记的全部凭据字段名，顺序与平台注册表一致。"""
 
-        from .providers import PROVIDERS
+        return tuple(spec.token_field for spec in PLATFORMS)
 
-        return tuple(provider.token_field for provider in PROVIDERS)
+    def platform_specs(self) -> tuple[PlatformSpec, ...]:
+        """返回平台注册表：平台 id、凭据字段、词表键与签到目标。
+
+        页面与接口只认这里给出的 id 和词表键：显示成什么语言由词表决定，
+        一份凭据能签几个目标是平台自己的事，调用方不必写死任何一种。
+        """
+
+        return PLATFORMS
+
+    def platform(self, platform: str) -> PlatformSpec:
+        """按平台 id（或旧的显示名）取平台描述，未登记时抛出 `ValueError`。"""
+
+        return PLATFORMS_BY_ID[resolve_platform_id(platform)]
 
     def token_field(self, platform: str) -> str:
         """返回某个社区平台对应的凭据字段名。
 
-        平台名未登记时抛出 `ValueError`，便于调用方直接回显给用户。
+        平台 id（`skland`）与旧的平台显示名（`森空岛`）都认：便笺插件按
+        活动定义里的中文平台名取凭据，新代码用 id，没有必要让两边各写一套
+        对照。未登记时抛出 `ValueError`，便于调用方直接回显给用户。
         """
 
-        from .providers import PROVIDERS
-
-        for provider in PROVIDERS:
-            if provider.log_name == platform:
-                return provider.token_field
-        raise ValueError(f"未知社区平台：{platform}")
+        return self.platform(platform).token_field
 
     def platforms(self) -> tuple[tuple[str, str], ...]:
         """返回（凭据字段名，平台显示名）的对照，顺序与平台注册表一致。
 
-        附属插件需要把字段名翻成用户看得懂的平台名时走这里，不要自己写
-        第二份对照表：注册表新增平台时这份对照自动跟着变。
+        保留给仍按显示名说话的老调用方；新代码改用 `platform_specs()`，拿
+        id 与词表键，不再依赖任何一门语言的字符串。
         """
 
-        from .providers import PROVIDERS
+        return tuple((spec.token_field, spec.display_name) for spec in PLATFORMS)
 
-        return tuple(
-            (provider.token_field, provider.log_name) for provider in PROVIDERS
-        )
+    def register_platform_actions(
+        self, owner: str, actions: Mapping[str, Iterable[str]]
+    ) -> None:
+        """登记某插件当前为平台提供的操作，例如「refresh」「sms_login」。
+
+        可用操作取决于装了哪些附属插件，所以由插件自己登记、自己撤销：核心
+        插件不猜谁会提供短信登录，页面也不必知道哪个插件在干活。按 owner
+        覆盖登记，重复启用不会叠出重复项。平台 id 或旧显示名都认，写错直接
+        报错——静默忽略只会让页面少一个按钮却查不出原因。
+        """
+
+        name = str(owner).strip()
+        if not name:
+            raise ValueError("登记平台操作必须给出插件名")
+        table: dict[str, tuple[str, ...]] = {}
+        for platform, items in actions.items():
+            merged: list[str] = []
+            for action in items:
+                text = str(action).strip()
+                if text and text not in merged:
+                    merged.append(text)
+            table[resolve_platform_id(platform)] = tuple(merged)
+        self._actions[name] = table
+
+    def unregister_platform_actions(self, owner: str) -> None:
+        """撤销某插件登记的全部操作；没登记过是空操作。"""
+
+        self._actions.pop(str(owner).strip(), None)
+
+    def platform_actions(self) -> dict[str, tuple[str, ...]]:
+        """返回当前各平台可用的操作，跨插件汇总，键是平台 id。
+
+        同一平台被多个插件支持时按登记顺序合并去重——比如短信登录与凭据刷新
+        分别由两个插件提供，页面拿到的仍是这个平台的全集。
+        """
+
+        merged: dict[str, list[str]] = {}
+        for table in self._actions.values():
+            for platform_id, items in table.items():
+                bucket = merged.setdefault(platform_id, [])
+                for action in items:
+                    if action not in bucket:
+                        bucket.append(action)
+        return {platform_id: tuple(items) for platform_id, items in merged.items()}
+
+    def actions_for(self, platform: str) -> tuple[str, ...]:
+        """取单个平台当前可用的操作；未登记或没插件提供时返回空元组。"""
+
+        return self.platform_actions().get(resolve_platform_id(platform), ())
 
     def _project(self, record: AccountRecord) -> CommunityAccount:
         """把一条存储记录投影成对外账号，凭据原文留在进程内。"""
