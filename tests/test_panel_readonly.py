@@ -87,3 +87,9 @@ def test_error_codes_are_turned_into_actionable_text():
     assert "read_only:" in source
     assert "describeError" in source
     assert "toast(error.message, true)" not in source
+
+
+def test_failed_sms_send_is_not_reported_as_success():
+    """验证码没发出去时必须报错，否则用户会一直等一条不会来的短信。"""
+
+    assert "!sent.sent" in _script()

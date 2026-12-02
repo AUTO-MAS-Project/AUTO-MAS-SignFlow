@@ -405,7 +405,12 @@ document.getElementById("login-open").onclick = async () => {
     document.getElementById("login-hint").textContent = sent.sent
       ? "验证码已发送，请查收短信"
       : (sent.message || "验证码未发出，请在设置里配置云码密钥或改用自动验证");
-    toast(sent.message || "验证码已发送");
+    toast(
+      sent.sent
+        ? (sent.message || "验证码已发送")
+        : (sent.message || "验证码未发出"),
+      !sent.sent,
+    );
   } catch (error) { toast(describeError(error), true); }
 };
 document.getElementById("login-submit").onclick = async () => {

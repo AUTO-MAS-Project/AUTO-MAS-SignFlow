@@ -560,6 +560,29 @@ class AccountOut(BaseModel):
     configured: list[str] = Field(default_factory=list)
 
 
+class AccountResultOut(OutBase):
+    """单个账号的写入结果。
+
+    字段与 `AccountOut` 对齐，客户端可以照旧直接读 `uid`；出错时只有
+    `code` 与 `message`，账号字段留空。单独建这个模型是因为
+    `AccountOut` 不带 `OutBase` 的三个状态字段——把错误塞进它会被
+    pydantic 静默丢弃，于是「凭据字段名不合法」「账号不存在」都变成
+    HTTP 200 的空账号，页面提示「已保存」。
+    """
+
+    uid: str = ""
+    name: str = ""
+    enabled: bool = False
+    lastSignedOn: str = ""
+    configured: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def ok(cls, account: AccountOut) -> "AccountResultOut":
+        """把账号视图转成成功结果。"""
+
+        return cls(**account.model_dump())
+
+
 class AccountsOut(OutBase):
     """账号列表。"""
 
@@ -679,37 +702,33 @@ async def list_accounts() -> AccountsOut:
 @router.post(
     "/accounts",
     summary="新建社区账号",
-    response_model=AccountOut,
+    response_model=AccountResultOut,
     dependencies=_writable,
 )
-async def create_account(payload: AccountCreateIn = Body(...)) -> AccountOut:
-    """新建空账号，返回带 uid 的账号视图。"""
+async def create_account(payload: AccountCreateIn = Body(...)) -> AccountResultOut:
+    """新建空账号，返回带 uid 的账号视图；核心插件没启用时回 400。"""
 
     facade, reason = _community_facade()
     if facade is None:
-        return AccountOut(
-            code=400, status="error", message=reason, uid="", name="", enabled=False
-        )
+        return AccountResultOut(code=400, status="error", message=reason)
     account = facade.create_account(payload.name)
-    return _account_out(account)
+    return AccountResultOut.ok(_account_out(account))
 
 
 @router.patch(
     "/accounts/{account_uid}",
     summary="修改社区账号",
-    response_model=AccountOut,
+    response_model=AccountResultOut,
     dependencies=_writable,
 )
 async def update_account(
     account_uid: str, payload: AccountUpdateIn = Body(...)
-) -> AccountOut:
+) -> AccountResultOut:
     """改名、启停或改凭据；凭据字段名不合法时回 400。"""
 
     facade, reason = _community_facade()
     if facade is None:
-        return AccountOut(
-            code=400, status="error", message=reason, uid="", name="", enabled=False
-        )
+        return AccountResultOut(code=400, status="error", message=reason)
     try:
         account = facade.update_account(
             account_uid,
@@ -720,15 +739,10 @@ async def update_account(
             device_fp=payload.deviceFp,
         )
     except ValueError as error:
-        return AccountOut(
-            code=400,
-            status="error",
-            message=str(error),
-            uid=account_uid,
-            name="",
-            enabled=False,
+        return AccountResultOut(
+            code=400, status="error", message=str(error), uid=account_uid
         )
-    return _account_out(account)
+    return AccountResultOut.ok(_account_out(account))
 
 
 @router.delete(
