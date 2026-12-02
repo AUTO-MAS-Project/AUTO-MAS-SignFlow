@@ -1529,31 +1529,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return renderAccountsTab();
       }
 
-      if (globalThis.__SIGNFLOW_TEST_HOOK__) {
-        globalThis.__SIGNFLOW_TEST_HOOK__({
-          state: {
-            accounts,
-            managedUid,
-            managedDraft,
-            manageLogin,
-            smsPhone,
-            smsCode,
-            smsSession,
-            smsSessionUid,
-            smsSessionPhone,
-            smsSending,
-            smsSubmitting,
-            smsNotice,
-            loginError,
-          },
-          openCredentialLogin,
-          sendSmsLoginCode,
-          submitSmsLogin,
-          resetCredentialLogin,
-          updateSmsPhone,
-        });
-      }
-
       onMounted(async () => {
         await loadCore();
         if (feature("gacha") === "ready") await loadGachaGames();

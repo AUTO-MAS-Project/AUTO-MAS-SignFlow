@@ -12,6 +12,34 @@ const panelSource = readFileSync(
   join(here, "..", "packages", "signflow", "src", "signflow", "ui", "panel.js"),
   "utf8",
 );
+const instrumentedPanelSource = panelSource.replace(
+  "      onMounted(async () => {",
+  `      globalThis.__SIGNFLOW_TEST_HOOK__({
+        state: {
+          accounts,
+          managedUid,
+          managedDraft,
+          manageLogin,
+          smsPhone,
+          smsCode,
+          smsSession,
+          smsSessionUid,
+          smsSessionPhone,
+          smsSending,
+          smsSubmitting,
+          smsNotice,
+          loginError,
+        },
+        openCredentialLogin,
+        sendSmsLoginCode,
+        submitSmsLogin,
+        resetCredentialLogin,
+        updateSmsPhone,
+      });
+
+      onMounted(async () => {`,
+);
+assert.notEqual(instrumentedPanelSource, panelSource, "panel.js 的测试注入点已变化");
 
 function deferred() {
   let resolve;
@@ -31,7 +59,7 @@ function createHarness() {
       ref: value => ({ value }),
     },
   };
-  vm.runInThisContext(panelSource, { filename: "panel.js" });
+  vm.runInThisContext(instrumentedPanelSource, { filename: "panel.js" });
   const component = globalThis.__AUTO_MAS_PLUGIN_MODULE__;
   assert.ok(component && typeof component.setup === "function");
 
