@@ -36,7 +36,7 @@ class CacheFields(ConfigGroup):
         default=180,
         ge=30,
         le=3600,
-        description="日常便笺缓存有效期（秒）",
+        description="减少重复请求、加快页面响应、降低风控概率、账号变更自动失效",
     )
 
 
@@ -46,6 +46,10 @@ class SignFields(ConfigGroup):
     Enabled: bool = Field(
         default=True,
         description="启用每日自动签到",
+    )
+    MiyousheCoin: bool = Field(
+        default=True,
+        description="签到米游币（米游社每日任务）",
     )
     Time: str = Field(
         default="08:00",

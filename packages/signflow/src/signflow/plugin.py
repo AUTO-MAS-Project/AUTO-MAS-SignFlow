@@ -63,7 +63,12 @@ class Plugin(ExtensionPlugin):
 
         super().__init__(config=config, record=record)
         self._facade = CommunityFacade(self._note_cache_ttl)
-        self._sign = SignFacade(self._facade)
+        self._sign = SignFacade(
+            self._facade,
+            coin_enabled=lambda: bool(
+                getattr(getattr(self.config, "Sign", None), "MiyousheCoin", True)
+            ),
+        )
         self._reports = ReportStore()
         self._scheduler = SignScheduler(self)
 

@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -55,8 +56,14 @@ _MAX_CONCURRENT_PROVIDERS = 4
 
 
 def is_sign_completed(item: dict[str, object]) -> bool:
-    """判断一条签到结果是否计入「已完成」。"""
+    """判断一条签到结果是否计入「已完成」。
 
+    米游币等可选阶段失败时仍带 ``_optional``，只用于展示，不能阻塞
+    同平台已经成功的游戏签到。
+    """
+
+    if bool(item.get("_optional")):
+        return True
     if str(item.get("status") or "").strip() in SIGN_SUCCESS_STATUSES:
         return True
     return bool(item.get("_completed"))
@@ -117,10 +124,15 @@ def all_enabled_platforms_signed(
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
-    __slots__ = ("_accounts", "_running")
+    __slots__ = ("_accounts", "_running", "_coin_enabled")
 
-    def __init__(self, accounts: CommunityFacade | None = None) -> None:
+    def __init__(
+        self,
+        accounts: CommunityFacade | None = None,
+        coin_enabled: Callable[[], bool] | None = None,
+    ) -> None:
         self._accounts = accounts
+        self._coin_enabled = coin_enabled
         self._running = asyncio.Lock()
 
     def _facade(self) -> CommunityFacade:
@@ -257,6 +269,7 @@ class SignFacade:
             # 信号量只约束本账号这一轮：宿主对同一轮签到本来就有锁，跨账号并行
             # 由宿主决定，插件不额外串行化用户操作。
             provider_slots = asyncio.Semaphore(_MAX_CONCURRENT_PROVIDERS)
+            coin_enabled = bool(self._coin_enabled()) if self._coin_enabled else False
 
             async def run_limited(provider: SignProvider) -> Any:
                 async with provider_slots:
@@ -266,6 +279,7 @@ class SignFacade:
                         account_name=account_name,
                         account_uid=account_uid,
                         on_credential_update=persist_credential_update,
+                        coin_enabled=coin_enabled,
                     )
 
             provider_runs = await asyncio.gather(
