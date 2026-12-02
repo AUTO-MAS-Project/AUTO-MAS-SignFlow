@@ -27,9 +27,15 @@ AUTO-MAS 的游戏社区插件集合。游戏社区的能力按「一核心三�
 
 ## 前端在哪里
 
-插件自带整页界面：`packages/signflow/src/signflow/ui/`，由 `ui/manifest.json` 声明，
-经宿主插件中心以（`panelApi=1` 的 HTML）内嵌页加载；页面脚本走宿主注入的
-`_host/panel-sdk.js` 调用 `/api/plugin/signflow/*`。宿主主程序的
+插件自带面板：`packages/signflow/src/signflow/ui/`，由 `ui/manifest.json` 声明。
+AUTO-MAS#2312 起宿主改用原生 Vue 挂载（`panelApi=2`），入口是 `settings.js`：一段 classic
+script，把组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`，宿主渲染时只传一个 `panel` prop。
+脚本按 `panel.groups` 渲染配置组，数据一律走 `panel.request` 打 `/api/plugin/signflow/*`，
+平台与签到目标的名字取 `/metadata` 给的 labelKey，所以脚本里没有平台字面量，也没有写死接口地址。
+`tools` 面在宿主锁定时只读，保存、改名、删除这些写操作都不出现。
+
+旧整页 `ui/index.html` 与 `app.js`/`app.css`、以及它的 `/api/plugin/signflow/page` 路由按计划
+保留到 `0.1.2`（外部可能已收藏），清单已不再引用它们。宿主主程序的
 `frontend/src/views/gamesign` 已随社区迁移删除。
 
 ## 安装
