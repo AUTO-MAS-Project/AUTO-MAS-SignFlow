@@ -34,7 +34,7 @@ from typing import Any
 
 from auto_mas_core.host.utils import UTC8, get_logger
 
-from .accounts import CommunityFacade
+from .accounts import CommunityFacade, CredentialConflict
 from .providers import (
     PROVIDERS,
     SignProvider,
@@ -214,8 +214,15 @@ class SignFacade:
                     try:
                         # 更新凭据不重置 LastSignDate；提交失败时事务回滚，可直接重试。
                         await community.save_credential(
-                            account_uid, field, updated_token
+                            account_uid,
+                            field,
+                            updated_token,
+                            expected=tokens.get(field, ""),
                         )
+                    except CredentialConflict:
+                        # 用户在签到期间改了这个字段：保留用户的新值，不算失败。
+                        logger.info(f"[{account_name}] {field}已被用户更新，保留新值")
+                        return True
                     except Exception as error:
                         if attempt + 1 < attempts:
                             logger.warning(

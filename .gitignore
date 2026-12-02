@@ -11,3 +11,5 @@ node_modules/
 debug/
 # 本地测试把 TEMP 指到仓库内，避免写用户临时目录
 .tmp/
+pytest-of-*/
+data/

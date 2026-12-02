@@ -82,7 +82,14 @@ class _Community:
 
         return ""
 
-    async def save_credential(self, account_uid: str, field: str, value: str) -> None:
+    async def save_credential(
+        self,
+        account_uid: str,
+        field: str,
+        value: str,
+        *,
+        expected: str | None = None,
+    ) -> None:
         """核心插件的凭据写回；记下来供断言使用。"""
 
         self.persisted.append((account_uid, field, value))
@@ -197,7 +204,9 @@ def test_refresh_writes_back_updated_credential(monkeypatch) -> None:
 
     persisted: list[tuple[str, str, str]] = []
 
-    async def fake_persist(account_uid: str, field: str, raw: str) -> None:
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
         persisted.append((account_uid, field, raw))
 
     monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
@@ -230,7 +239,9 @@ def test_refresh_keeps_going_after_one_platform_fails(monkeypatch) -> None:
 
     persisted: list[tuple[str, str, str]] = []
 
-    async def fake_persist(account_uid: str, field: str, raw: str) -> None:
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
         persisted.append((account_uid, field, raw))
 
     monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
@@ -252,7 +263,9 @@ def test_refresh_skips_persist_when_value_unchanged(monkeypatch) -> None:
     async def fake_refresh(platform: str, raw: str, proxy: str | None) -> str:
         return "same"
 
-    async def fake_persist(account_uid: str, field: str, raw: str) -> None:
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
         raise AssertionError("值没变时不应写回")
 
     monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
@@ -273,7 +286,9 @@ def test_refresh_reports_persist_failure(monkeypatch) -> None:
     async def fake_refresh(platform: str, raw: str, proxy: str | None) -> str:
         return "new"
 
-    async def fake_persist(account_uid: str, field: str, raw: str) -> None:
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
         raise OSError("磁盘只读")
 
     monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
@@ -297,7 +312,9 @@ def test_refresh_only_touches_requested_fields(monkeypatch) -> None:
         seen.append(platform)
         return f"{raw}-new"
 
-    async def fake_persist(account_uid: str, field: str, raw: str) -> None:
+    async def fake_persist(
+        account_uid: str, field: str, raw: str, *, expected: str | None = None
+    ) -> None:
         return None
 
     monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
@@ -317,3 +334,44 @@ def test_persist_writes_through_core_plugin_account_store(monkeypatch) -> None:
     asyncio.run(credentials._persist("a", "TaygedoToken", "rotated"))
 
     assert community.persisted == [("a", "TaygedoToken", "rotated")]
+
+
+def test_refresh_does_not_overwrite_edit_made_while_waiting(
+    tmp_path, monkeypatch
+) -> None:
+    """刷新等上游时用户改了凭据：迟到的结果不能把用户的新值盖回去。
+
+    回归对应用户在账号页清空/替换字段后，旧刷新请求才返回的场景。
+    """
+
+    from signflow.accounts import CommunityFacade
+    from signflow.accounts_store import AccountsStore
+
+    facade = CommunityFacade(AccountsStore(tmp_path / "accounts.json"))
+    account = facade.create_account("主号")
+    facade.update_account(account.uid, tokens={"SklandToken": "old"})
+    _patch(monkeypatch, facade)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_refresh(platform: str, raw: str, proxy: str | None) -> str:
+        started.set()
+        await release.wait()
+        return "new"
+
+    monkeypatch.setattr(credentials, "_refresh_one", fake_refresh)
+
+    async def scenario():
+        task = asyncio.create_task(TokenFacade().refresh(account.uid))
+        await started.wait()
+        # 用户在等待期间换成自己的新凭据。
+        facade.update_account(account.uid, tokens={"SklandToken": "user-new"})
+        release.set()
+        return await task
+
+    item = asyncio.run(scenario())["items"][0]
+
+    assert item["refreshed"] is False
+    assert "保留新值" in str(item["message"])
+    assert facade.account(account.uid).tokens["SklandToken"] == "user-new"

@@ -255,3 +255,45 @@ def test_store_upsert_is_atomic_under_concurrency(tmp_path):
     assert {record.uid for record in store.load()} == {
         f"acc-{index:02d}" for index in range(24)
     }
+
+
+def test_update_token_skips_stale_refresh_result(tmp_path):
+    """比较写入：凭据在刷新期间被改过时拒绝写回，并保留用户的新值。"""
+
+    store = AccountsStore(tmp_path / "accounts.json")
+    store.save([_record(uid="acc-1", token="old")])
+
+    assert (
+        store.update_token("acc-1", "SklandToken", "rotated", expected="old") == "saved"
+    )
+    assert store.load()[0].token("SklandToken") == "rotated"
+
+    assert (
+        store.update_token("acc-1", "SklandToken", "stale", expected="old")
+        == "conflict"
+    )
+    assert store.load()[0].token("SklandToken") == "rotated"
+
+    assert store.update_token("acc-1", "SklandToken", "rotated") == "unchanged"
+    assert store.update_token("missing", "SklandToken", "x") == "missing"
+
+
+def test_save_credential_raises_conflict_when_value_changed(tmp_path):
+    """门面层把存储冲突翻译成明确的异常，调用方据此如实报告。"""
+
+    import asyncio
+
+    from signflow.accounts import CredentialConflict
+
+    facade = CommunityFacade(AccountsStore(tmp_path / "accounts.json"))
+    account = facade.create_account("主号")
+    facade.update_account(account.uid, tokens={"SklandToken": "user-new"})
+
+    with pytest.raises(CredentialConflict):
+        asyncio.run(
+            facade.save_credential(
+                account.uid, "SklandToken", "new", expected="refresh-started-with"
+            )
+        )
+
+    assert facade.account(account.uid).tokens["SklandToken"] == "user-new"

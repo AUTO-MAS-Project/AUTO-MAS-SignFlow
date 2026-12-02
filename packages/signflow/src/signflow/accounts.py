@@ -39,10 +39,14 @@ from uuid import uuid4
 
 from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore
 
-__all__ = ["CommunityAccount", "CommunityFacade"]
+__all__ = ["CommunityAccount", "CommunityFacade", "CredentialConflict"]
 
 # 与宿主 `LastSignDate` 的时区保持一致；只用来取日期，不参与格式化展示。
 _UTC8 = timezone(timedelta(hours=8))
+
+
+class CredentialConflict(RuntimeError):
+    """刷新结果已过期：账号里的凭据在刷新期间被用户改过或清空。"""
 
 
 @dataclass(frozen=True)
@@ -193,21 +197,35 @@ class CommunityFacade:
 
         return Config.proxy
 
-    async def save_credential(self, account_uid: str, field: str, value: str) -> None:
+    async def save_credential(
+        self,
+        account_uid: str,
+        field: str,
+        value: str,
+        *,
+        expected: str | None = None,
+    ) -> None:
         """把轮换后的凭据写回账号文件，不重置最近签到日期。
 
         与「用户改凭据」不同：签到或便笺刷新出来的 token 不是用户换的凭据，
         不该把当天已经记下的签到日期清掉。值没变时不重写文件，避免每次签到
         都把整份账号文件落一遍盘。
+
+        `expected` 是发起刷新时读到的旧值。刷新等待上游响应期间，用户可能在
+        账号页改掉或清空同一字段；此时写回会把用户的操作盖掉，所以比较和落盘
+        放在存储锁内一次完成（`AccountsStore.update_token`），冲突时抛
+        `CredentialConflict` 让调用方如实报告，而不是静默写回。
         """
 
-        record = self._store.get(account_uid)
-        if record is None:
+        outcome = self._store.update_token(
+            account_uid, field, str(value), expected=expected
+        )
+        if outcome == "missing":
             raise ValueError("账号不存在，无法保存凭据")
-        if record.token(field) == str(value):
-            return
-        self._store.upsert(record.with_token(field, str(value)))
-        self._bump()
+        if outcome == "conflict":
+            raise CredentialConflict("凭据已在刷新期间被修改，本次结果未写回")
+        if outcome == "saved":
+            self._bump()
 
     async def mark_signed(self, account_uid: str) -> None:
         """记录账号最近一次签到日期为当前 UTC+8 时间。"""
