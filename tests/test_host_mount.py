@@ -31,6 +31,19 @@ def _require_v2_panel_support() -> None:
         pytest.fail("宿主仍使用 panelApi=1 的 HTML 面板，不能安装本插件的 v2 面板")
 
 
+def test_panel_css_stays_inside_host_plugin_root() -> None:
+    """面板样式只能在宿主插件根内生效，不能用裸通配规则碰宿主控件。"""
+
+    css = (_package_dir() / "ui" / "panel.css").read_text(encoding="utf-8")
+    assert ".signflow-panel *" not in css
+    assert "declarative-field-grid" not in css
+    unprefixed = css.replace(
+        '.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel',
+        "",
+    )
+    assert ".signflow-panel" not in unprefixed
+
+
 def test_manifest_loads_without_diagnostics() -> None:
     _require_v2_panel_support()
     mounted = MountedFrontend.load(_package_dir(), "signflow", None, None, CallGate())

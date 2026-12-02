@@ -216,6 +216,25 @@ def _service(name: str, reason: str):
         return None, reason
 
 
+_TOKEN_UPGRADE_MESSAGE = "Token 获取插件版本过旧，请升级后再使用短信登录"
+
+
+async def _token_supports_account_uid() -> bool:
+    """新版 Token 插件才提供账号归属校验能力；旧版必须提前拦截。"""
+
+    service, _ = _service("signflow.token.login.account_uid", "")
+    if service is None:
+        return False
+    try:
+        supported = service()
+        if isawaitable(supported):
+            supported = await supported
+        return bool(supported)
+    except Exception:
+        logger.opt(exception=True).warning("检查 Token 插件账号校验能力失败")
+        return False
+
+
 def _gacha_service(name: str):
     """按服务名取抽卡插件的能力。"""
 
@@ -604,6 +623,10 @@ async def open_token_login(payload: TokenLoginOpenIn = Body(...)) -> TokenLoginO
     service, reason = _service("signflow.token.login", "Token 获取插件未启用")
     if service is None:
         return TokenLoginOpenOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginOpenOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
         result = await service(payload.accountUid, payload.phone)
@@ -634,6 +657,10 @@ async def send_token_login_code(
     service, reason = _service("signflow.token.login.send", "Token 获取插件未启用")
     if service is None:
         return TokenLoginSendOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginSendOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
         result = await service(
@@ -668,6 +695,10 @@ async def submit_token_login_code(
     service, reason = _service("signflow.token.login.submit", "Token 获取插件未启用")
     if service is None:
         return TokenLoginSubmitOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginSubmitOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
         result = await service(payload.sessionId, payload.code, payload.accountUid)

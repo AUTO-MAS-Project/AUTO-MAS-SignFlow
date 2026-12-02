@@ -49,6 +49,7 @@ class Plugin(ExtensionPlugin):
         "signflow.token.login": "open_login",
         "signflow.token.login.send": "send_login_code",
         "signflow.token.login.submit": "submit_login_code",
+        "signflow.token.login.account_uid": "supports_account_uid",
         "signflow.token.capabilities": "capabilities",
     }
 
@@ -67,6 +68,15 @@ class Plugin(ExtensionPlugin):
         """返回凭据字段到实际动作的对照，供核心面板生成能力清单。"""
 
         return dict(TOKEN_ACTIONS)
+
+    def supports_account_uid(self) -> bool:
+        """本版本提交登录验证码时支持账号归属校验。
+
+        核心插件据此识别旧版 Token 插件；旧版没有这个服务，必须在发码前
+        提示升级，不能到提交阶段才因三参调用报 500。
+        """
+
+        return True
 
     async def credential_status(
         self, account_ids: Iterable[str] | None = None
