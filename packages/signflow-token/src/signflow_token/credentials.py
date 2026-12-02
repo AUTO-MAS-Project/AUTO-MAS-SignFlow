@@ -22,7 +22,7 @@
 
 本模块不重新实现任何上游协议：格式校验交给宿主的 validate_* 函数，刷新交给
 宿主的 refresh_skland_session_credential / refresh_taygedo_credential /
-derive_miyoushe_cookie_token，写回交给 Config.update_sign_flow_account。
+derive_miyoushe_cookie_token，写回交给 Config.update_game_sign_account。
 上游改端点或改字段时，本插件跟着宿主动，不维护第二份协议实现。
 
 凭据原文只在进程内传递：不写日志、不进异常消息、不出现在返回值里。
@@ -55,7 +55,7 @@ def _validators() -> dict[str, Callable[[str], object]]:
     宿主将来新增平台时这里不会抛 KeyError，状态页仍能把凭据列为已配置。
     """
 
-    from auto_mas_core.host.tools_common_community_providers import (
+    from signflow.protocols import (
         cloud_genshin,
         kuro,
         miyoushe,
@@ -131,8 +131,8 @@ def _item(platform: str, field: str, raw: str) -> dict[str, object]:
 async def _refresh_skland(raw: str, proxy: str | None) -> str:
     """用宿主实现刷新森空岛凭据：只换 token，cred 与 userId 不变。"""
 
-    from app.tools.common.community.http import create_community_client
-    from auto_mas_core.host.tools_common_community_providers import skland
+    from signflow.http import create_community_client
+    from signflow.protocols import skland
 
     credential = skland.parse_skland_credential(raw)
     device_id = await skland.get_cached_device_id(proxy)
@@ -146,7 +146,7 @@ async def _refresh_skland(raw: str, proxy: str | None) -> str:
 async def _refresh_taygedo(raw: str, proxy: str | None) -> str:
     """用宿主实现刷新塔吉多凭据；refreshToken 成对轮换由宿主保证。"""
 
-    from auto_mas_core.host.tools_common_community_providers import taygedo
+    from signflow.protocols import taygedo
 
     updated = await taygedo.refresh_taygedo_credential(raw, proxy=proxy)
     return taygedo.serialize_taygedo_credential(updated)
@@ -155,7 +155,7 @@ async def _refresh_taygedo(raw: str, proxy: str | None) -> str:
 async def _refresh_miyoushe(raw: str, proxy: str | None) -> str:
     """用 stoken 派生新的 cookie_token，再合并回原 Cookie 串。"""
 
-    from auto_mas_core.host.tools_common_community_providers import miyoushe
+    from signflow.protocols import miyoushe
 
     session = miyoushe.prepare_miyoushe_session(raw)
     stoken = str(
@@ -188,8 +188,8 @@ async def _persist(account_uid: str, field: str, raw: str) -> None:
 
     from auto_mas_core.host.core import Config
 
-    await Config.update_sign_flow_account(
-        account_uid, {"SignFlowAccount": {field: raw}}
+    await Config.update_game_sign_account(
+        account_uid, {"GameSignAccount": {field: raw}}
     )
 
 

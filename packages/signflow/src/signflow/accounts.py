@@ -19,47 +19,30 @@
 
 #   Contact: DLmaster_361@163.com
 
-"""账号组与凭据门面：附属插件唯一的账号读取入口。
+"""账号与凭据门面：附属插件唯一的账号读取入口。
 
-宿主把账号字段、凭据字段与平台注册表集中在 `SignFlowAccountFields` 与
-`_COMMUNITY_SIGN_PROVIDERS`，本模块只做只读投影，不复制第二份字段清单。
-凭据原文只在本对象内传递，调用方不得写入日志、异常消息或前端响应。
+账号由本插件自己持有：`accounts_store.AccountsStore` 落一份带 DPAPI 加密
+凭据的 JSON，宿主配置里不再保留 `GameSign_Accounts`。凭据字段名与平台注册表
+来自本插件的 `providers` 模块，本模块只做投影，不复制第二份字段清单。凭据
+原文只在本对象内传递，调用方不得写入日志、异常消息或前端响应。
 
-写回也走这里：附属插件（签到）不读宿主配置，凭据轮换与完成日期都经
-`save_credential` / `mark_signed` 落到宿主账号组上。
+写回也走这里：附属插件（签到、便笺）不读账号文件，凭据轮换与完成日期都经
+`save_credential` / `mark_signed` 落盘。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore
 
 __all__ = ["CommunityAccount", "CommunityFacade"]
 
-
-def _safe_text(group: object, name: str) -> str:
-    """读取单个文本字段，读不到时退回空串。
-
-    设备字段只在《绝区零》便笺里用到，解密失败不应该让整个账号组的
-    便笺查询一起失败，所以这里降级而不是抛错。
-    """
-
-    try:
-        return str(getattr(group, name, "") or "").strip()
-    except Exception:
-        return ""
-
-
-def _safe_last_signed_on(group: object) -> str:
-    """读取最近签到日期，读不到时退回空串。
-
-    签到插件只把它当"今天签过没有"的判据，格式化成空串等价于"没签过"，
-    比让整个账号投影一起失败更合适。
-    """
-
-    try:
-        return getattr(group, "LastSignDate").strftime("%Y-%m-%d")
-    except Exception:
-        return ""
+# 与宿主 `LastSignDate` 的时区保持一致；只用来取日期，不参与格式化展示。
+_UTC8 = timezone(timedelta(hours=8))
 
 
 @dataclass(frozen=True)
@@ -95,64 +78,102 @@ class CommunityFacade:
     附属插件通过 `requires` 依赖该服务名后再取用。
     """
 
-    __slots__ = ()
+    __slots__ = ("_note_cache_ttl", "_revision", "_store")
+
+    def __init__(
+        self,
+        note_cache_ttl: Callable[[], float] | None = None,
+        store: AccountsStore | None = None,
+    ) -> None:
+        """接收便笺缓存有效期的读取函数与账号存储，两者都可注入便于测试。"""
+
+        self._note_cache_ttl = note_cache_ttl
+        self._store = store if store is not None else AccountsStore()
+        self._revision = 0
+
+    @property
+    def store(self) -> AccountsStore:
+        """返回本门面持有的账号存储，供插件启停时的迁移复用。"""
+
+        return self._store
+
+    def revision(self) -> int:
+        """返回账号数据的变更代数，供附属插件做缓存失效。
+
+        计数只在进程内有效，够用：账号改动都发生在同一进程的门面上，缓存
+        本来也不跨进程。附属插件把代数放进缓存键，改完账号下一轮自然重查。
+        """
+
+        return self._revision
+
+    def _bump(self) -> None:
+        self._revision += 1
+
+    def note_cache_ttl(self) -> float:
+        """返回便笺缓存有效期（秒），供便笺插件统一按插件配置取用。
+
+        配置未绑定（插件尚未启用）或取值异常时退回 300 秒，与便笺插件的
+        默认缓存行为保持一致，不能让一个读配置的失败拖垮便笺查询。
+        """
+
+        if self._note_cache_ttl is None:
+            return 300.0
+        try:
+            return float(self._note_cache_ttl())
+        except Exception:
+            return 300.0
 
     def token_fields(self) -> tuple[str, ...]:
         """返回宿主登记的全部凭据字段名，顺序与平台注册表一致。"""
 
-        from app.tools.common.community import sign as _sign
+        from .providers import PROVIDERS
 
-        return tuple(
-            provider.token_field for provider in _sign.get_community_sign_providers()
-        )
+        return tuple(provider.token_field for provider in PROVIDERS)
 
     def token_field(self, platform: str) -> str:
         """返回某个社区平台对应的凭据字段名。
 
-        平台名未登记时由宿主抛出 `ValueError`，这里不做二次判定。
+        平台名未登记时抛出 `ValueError`，便于调用方直接回显给用户。
         """
 
-        from app.tools.common.community import sign as _sign
+        from .providers import PROVIDERS
 
-        return _sign.get_community_token_field(platform)
+        for provider in PROVIDERS:
+            if provider.log_name == platform:
+                return provider.token_field
+        raise ValueError(f"未知社区平台：{platform}")
 
     def platforms(self) -> tuple[tuple[str, str], ...]:
         """返回（凭据字段名，平台显示名）的对照，顺序与平台注册表一致。
 
         附属插件需要把字段名翻成用户看得懂的平台名时走这里，不要自己写
-        第二份对照表：宿主新增平台时这份对照自动跟着变。
+        第二份对照表：注册表新增平台时这份对照自动跟着变。
         """
 
-        from app.tools.common.community import sign as _sign
+        from .providers import PROVIDERS
 
         return tuple(
-            (provider.token_field, provider.log_name)
-            for provider in _sign.get_community_sign_providers()
+            (provider.token_field, provider.log_name) for provider in PROVIDERS
+        )
+
+    def _project(self, record: AccountRecord) -> CommunityAccount:
+        """把一条存储记录投影成对外账号，凭据原文留在进程内。"""
+
+        fields = self.token_fields()
+        return CommunityAccount(
+            uid=record.uid,
+            name=record.name,
+            enabled=record.enabled,
+            tokens={name: record.token(name) for name in fields},
+            device_id=record.miyoushe_device_id,
+            device_fp=record.miyoushe_device_fp,
+            last_signed_on=record.signed_on(),
         )
 
     def accounts(self) -> tuple[CommunityAccount, ...]:
-        """按账号组顺序返回全部社区账号的只读投影。"""
+        """按账号文件里的顺序返回全部社区账号的只读投影。"""
 
-        from auto_mas_core.host.core import Config
-
-        fields = self.token_fields()
-        projected: list[CommunityAccount] = []
-        for raw_uid, entry in Config.ToolsConfig.SignFlow_Accounts.items():
-            group = entry.SignFlowAccount
-            projected.append(
-                CommunityAccount(
-                    uid=str(raw_uid),
-                    name=str(group.Name),
-                    enabled=bool(group.Enabled),
-                    tokens={
-                        name: str(getattr(group, name, "") or "") for name in fields
-                    },
-                    device_id=_safe_text(group, "MiyousheDeviceId"),
-                    device_fp=_safe_text(group, "MiyousheDeviceFp"),
-                    last_signed_on=_safe_last_signed_on(group),
-                )
-            )
-        return tuple(projected)
+        return tuple(self._project(record) for record in self._store.load())
 
     def account(self, account_uid: str) -> CommunityAccount | None:
         """按账号组 uid 取单个投影；不存在时返回 `None`。"""
@@ -172,51 +193,82 @@ class CommunityFacade:
 
         return Config.proxy
 
-    def _entry(self, account_uid: str) -> object | None:
-        """按账号组 uid 取宿主配置项；不存在时返回 `None`。
-
-        写回必须落在账号组本体上而不是投影上：投影是一次性快照，改它不会
-        经过配置框架的事务与信号。
-        """
-
-        from auto_mas_core.host.core import Config
-
-        target = str(account_uid).strip()
-        if not target:
-            return None
-        for raw_uid, entry in Config.ToolsConfig.SignFlow_Accounts.items():
-            if str(raw_uid) == target:
-                return entry
-        return None
-
     async def save_credential(self, account_uid: str, field: str, value: str) -> None:
-        """把轮换后的凭据写回账号组，不重置最近签到日期。
+        """把轮换后的凭据写回账号文件，不重置最近签到日期。
 
-        与宿主 `update_sign_flow_account` 的区别只在这一点：签到执行期间刷新
-        出来的 token 不是用户换的凭据，不该把当天已经记下的签到日期清掉。
+        与「用户改凭据」不同：签到或便笺刷新出来的 token 不是用户换的凭据，
+        不该把当天已经记下的签到日期清掉。值没变时不重写文件，避免每次签到
+        都把整份账号文件落一遍盘。
         """
 
-        entry = self._entry(account_uid)
-        if entry is None:
+        record = self._store.get(account_uid)
+        if record is None:
+            raise ValueError("账号不存在，无法保存凭据")
+        if record.token(field) == str(value):
             return
-        await entry.update(  # type: ignore[attr-defined]
-            type(entry).model_validate({"SignFlowAccount": {field: str(value)}}),
-            check_visibility=False,
-        )
+        self._store.upsert(record.with_token(field, str(value)))
+        self._bump()
 
     async def mark_signed(self, account_uid: str) -> None:
-        """记录账号组最近一次签到日期为当前 UTC+8 时间。"""
+        """记录账号最近一次签到日期为当前 UTC+8 时间。"""
 
-        from datetime import datetime
-
-        from auto_mas_core.host.utils import UTC8
-
-        entry = self._entry(account_uid)
-        if entry is None:
+        record = self._store.get(account_uid)
+        if record is None:
             return
-        await entry.update(  # type: ignore[attr-defined]
-            type(entry).model_validate(
-                {"SignFlowAccount": {"LastSignDate": datetime.now(tz=UTC8)}}
-            ),
-            check_visibility=False,
+        self._store.upsert(record.with_signed_on(datetime.now(tz=_UTC8)))
+        self._bump()
+
+    def create_account(self, name: str = "新账号") -> CommunityAccount:
+        """新建一个空账号；uid 由插件生成，不再依赖宿主账号组。"""
+
+        record = AccountRecord(
+            uid=uuid4().hex, name=str(name or "").strip() or "新账号"
         )
+        self._store.upsert(record)
+        self._bump()
+        return self._project(record)
+
+    def update_account(
+        self,
+        account_uid: str,
+        *,
+        name: str | None = None,
+        enabled: bool | None = None,
+        tokens: dict[str, str] | None = None,
+        device_id: str | None = None,
+        device_fp: str | None = None,
+    ) -> CommunityAccount:
+        """改名、启停或改凭据；未提供的字段保持原值。
+
+        凭据传空串表示清除。字段名必须是平台注册表里的 `token_field`，否则
+        直接报错——静默忽略会让页面以为保存成功，实际旧凭据还在用。
+        """
+
+        record = self._store.get(account_uid)
+        if record is None:
+            raise ValueError("账号不存在")
+        payload = record.model_dump()
+        if name is not None:
+            payload["name"] = str(name).strip() or record.name
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if device_id is not None:
+            payload["miyoushe_device_id"] = str(device_id)
+        if device_fp is not None:
+            payload["miyoushe_device_fp"] = str(device_fp)
+        for field_name, value in (tokens or {}).items():
+            if field_name not in TOKEN_FIELDS:
+                raise ValueError(f"未知凭据字段：{field_name}")
+            payload[field_name] = str(value)
+        updated = AccountRecord.model_validate(payload)
+        self._store.upsert(updated)
+        self._bump()
+        return self._project(updated)
+
+    def delete_account(self, account_uid: str) -> bool:
+        """删除账号；删掉返回 `True`，本来就不存在返回 `False`。"""
+
+        removed = self._store.remove(str(account_uid).strip())
+        if removed:
+            self._bump()
+        return removed

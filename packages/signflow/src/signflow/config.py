@@ -23,9 +23,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-
-from auto_mas_core import ConfigGroup, PluginConfig, UiVisibility, ui
+from auto_mas_core import ConfigGroup, PluginConfig
 from pydantic import Field
 
 
@@ -40,10 +38,34 @@ class CacheFields(ConfigGroup):
     )
 
 
+class SignFields(ConfigGroup):
+    """每日社区签到的调度设置。"""
+
+    Enabled: bool = Field(
+        default=True,
+        description="启用每日自动签到",
+    )
+    Time: str = Field(
+        default="08:00",
+        pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description="每日签到时间（HH:MM）",
+    )
+    Notify: bool = Field(
+        default=True,
+        description="签到完成后发送通知",
+    )
+
+
 class SignFlowConfig(PluginConfig):
     """SignFlow 核心插件的持久化配置。"""
 
-    Cache: Annotated[CacheFields, ui(visibility=UiVisibility.HIDE)] = Field(
+    # 便笺缓存由 signflow-notes 持有，有效期却属于核心插件的配置面：用户要能在
+    # 插件设置里直接改，所以这组不隐藏，取值由门面转交给便笺插件。
+    Cache: CacheFields = Field(
         default_factory=CacheFields,
         description="社区数据缓存策略",
+    )
+    Sign: SignFields = Field(
+        default_factory=SignFields,
+        description="每日签到调度",
     )

@@ -1,0 +1,12 @@
+{
+  "plugins.signflow.market.name": "SignFlow ゲームコミュニティ",
+  "plugins.signflow.market.summary": "ゲームコミュニティのコアプラグイン。毎日サインイン、アカウント管理、コミュニティ API を担い、関連プラグインにデータ窓口を提供します。",
+  "plugins.signflow.config.cache.title": "コミュニティデータのキャッシュ",
+  "plugins.signflow.config.cache.activityTtl": "デイリーノートのキャッシュ有効期間（秒）",
+  "plugins.signflow.config.Cache.label": "コミュニティデータのキャッシュ",
+  "plugins.signflow.config.Cache.ActivityTtlSeconds.label": "デイリーノートのキャッシュ有効期間（秒）",
+  "plugins.signflow.config.Sign.label": "毎日サインイン",
+  "plugins.signflow.config.Sign.Enabled.label": "毎日の自動サインインを有効にする",
+  "plugins.signflow.config.Sign.Time.label": "サインイン時刻（HH:MM）",
+  "plugins.signflow.config.Sign.Notify.label": "サインイン完了時に通知する"
+}

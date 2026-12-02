@@ -68,7 +68,7 @@ from .transport import (
 logger = get_logger("社区活动")
 
 if TYPE_CHECKING:
-    from auto_mas_core.host.tools_common_community_providers import (
+    from signflow.protocols import (
         miyoushe as _miyoushe_type,
     )
 
@@ -191,7 +191,7 @@ def _miyoushe_ds(
 ) -> str:
     timestamp = str(int(time.time()))
     if data:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         SALT_DATA = _providers.miyoushe.SALT_DATA
 
@@ -218,7 +218,7 @@ def _miyoushe_ds(
 
 
 def _device_ds(body: str, *, game: str = "") -> str:
-    from auto_mas_core.host import tools_common_community_providers as _providers
+    from signflow import protocols as _providers
 
     SALT_DATA = _providers.miyoushe.SALT_DATA
 
@@ -462,7 +462,7 @@ class CommunityActivityProvider:
         account_uid: str,
         account_name: str,
     ) -> CommunityActivityRoleDiscovery:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         SKLAND_BINDING_URL = _providers.skland.SKLAND_BINDING_URL
 
@@ -518,7 +518,7 @@ class CommunityActivityProvider:
         account_uid: str,
         account_name: str,
     ) -> CommunityActivityRoleDiscovery:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         BASE_HEADERS = _providers.miyoushe.BASE_HEADERS
         ROLES_URL = _providers.miyoushe.ROLES_URL
@@ -638,7 +638,7 @@ class CommunityActivityProvider:
         target: CommunityActivityTarget | None,
         client: httpx.AsyncClient,
     ) -> tuple[dict[str, str], str]:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         _skland = _providers.skland
         SklandAuthenticationError = _skland.SklandAuthenticationError
@@ -707,7 +707,7 @@ class CommunityActivityProvider:
         credential: Mapping[str, str],
         device_id: str,
     ) -> dict[str, str]:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         build_skland_signed_headers = _providers.skland.build_skland_signed_headers
 
@@ -796,7 +796,7 @@ class CommunityActivityProvider:
         *,
         require_activity: bool = True,
     ) -> tuple[dict[str, str], str, str]:
-        from auto_mas_core.host import tools_common_community_providers as _providers
+        from signflow import protocols as _providers
 
         prepare_miyoushe_session = _providers.miyoushe.prepare_miyoushe_session
         validate_miyoushe_cookie = _providers.miyoushe.validate_miyoushe_cookie

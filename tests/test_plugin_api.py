@@ -143,3 +143,27 @@ def test_success_returns_camel_case_rows(monkeypatch):
     assert result.code == 200
     assert result.message == "共 1 条日常便笺"
     assert result.data == [{"account": "主号", "accountUid": "uid-1"}]
+
+
+def test_plugin_page_serves_the_bundled_ui():
+    """整页随 wheel 分发，宿主删掉原页面后只需挂一个 iframe。"""
+
+    from signflow.api import plugin_page
+
+    response = asyncio.run(plugin_page())
+
+    assert response.status_code == 200
+    assert "游戏社区" in response.body.decode("utf-8")
+
+
+def test_plugin_page_route_avoids_the_reserved_ui_prefix():
+    """宿主把 `/ui` 前缀留给 manifest 资源，插件路由占用它会装载失败。"""
+
+    from signflow.api import router
+
+    paths = {getattr(route, "path", "") for route in router.routes}
+    prefix = "/api/plugin/signflow"
+    tails = {path.removeprefix(prefix) for path in paths if path.startswith(prefix)}
+
+    assert "/page" in tails
+    assert not [tail for tail in tails if tail == "/ui" or tail.startswith("/ui/")]

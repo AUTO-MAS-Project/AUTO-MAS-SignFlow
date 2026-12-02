@@ -1,0 +1,235 @@
+#   SignFlow: AUTO-MAS 游戏社区核心插件
+#   Copyright © 2024-2025 DLmaster361
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of SignFlow.
+
+#   SignFlow is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+
+#   SignFlow is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
+
+#   You should have received a copy of the GNU Affero General Public License
+#   along with SignFlow. If not, see <https://www.gnu.org/licenses/>.
+
+#   Contact: DLmaster_361@163.com
+
+"""账号文件与宿主账号迁移的单元测试。"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from signflow.accounts import CommunityFacade
+from signflow.accounts_store import AccountRecord, AccountsStore
+from signflow.migrate import migrate_host_accounts, migration_marker
+
+UTC8 = timezone(timedelta(hours=8))
+
+
+def _record(uid: str = "acc-1", token: str = "skland-token") -> AccountRecord:
+    return AccountRecord(uid=uid, name="主账号", SklandToken=token)
+
+
+def test_store_roundtrip_encrypts_tokens(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+    store.save([_record()])
+
+    raw = (tmp_path / "accounts.json").read_text(encoding="utf-8")
+    assert "skland-token" not in raw
+    assert "DPAPI:" in raw
+
+    loaded = store.load()
+    assert [item.uid for item in loaded] == ["acc-1"]
+    assert loaded[0].token("SklandToken") == "skland-token"
+    assert loaded[0].token("KuroToken") == ""
+
+
+def test_store_skips_bad_records_and_keeps_good_ones(tmp_path):
+    path = tmp_path / "accounts.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {"uid": "good", "name": "A", "SklandToken": "plain"},
+                    {"uid": "", "name": "无 id"},
+                    "not-a-dict",
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = AccountsStore(path).load()
+    assert [item.uid for item in loaded] == ["good"]
+    assert loaded[0].token("SklandToken") == "plain"
+
+
+def test_store_backs_up_corrupt_file(tmp_path):
+    path = tmp_path / "accounts.json"
+    path.write_text("{ broken", encoding="utf-8")
+
+    assert AccountsStore(path).load() == []
+    backups = list(tmp_path.glob("accounts.json.broken-*"))
+    assert len(backups) == 1
+
+
+def test_store_upsert_and_remove(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+    store.save([_record("a"), _record("b")])
+
+    store.upsert(_record("a", token="new"))
+    assert store.get("a").token("SklandToken") == "new"
+
+    assert store.remove("b") is True
+    assert store.remove("b") is False
+    assert [item.uid for item in store.load()] == ["a"]
+
+
+def test_store_writes_backup_before_replacing(tmp_path):
+    path = tmp_path / "accounts.json"
+    store = AccountsStore(path)
+    store.save([_record("a", token="old")])
+    store.save([_record("a", token="new")])
+
+    backup = path.with_name(path.name + ".bak")
+    assert backup.exists()
+    assert "old" not in backup.read_text(encoding="utf-8")
+
+
+class _FakeGroup:
+    def __init__(self) -> None:
+        self.Name = "宿主账号"
+        self.Enabled = True
+        self.LastSignDate = datetime(2026, 12, 1, 8, 0, tzinfo=UTC8)
+        self.SklandToken = "host-skland"
+        self.MiyousheToken = ""
+        self.CloudGenshinToken = ""
+        self.KuroToken = "host-kuro"
+        self.TaygedoToken = ""
+        self.MiyousheDeviceId = "device-id"
+        self.MiyousheDeviceFp = "device-fp"
+
+
+class _FakeCollection:
+    def __init__(self) -> None:
+        self._items = [("host-uid", SimpleNamespace(GameSignAccount=_FakeGroup()))]
+
+    def items(self):
+        return list(self._items)
+
+
+def _config() -> SimpleNamespace:
+    return SimpleNamespace(
+        ToolsConfig=SimpleNamespace(GameSign_Accounts=_FakeCollection())
+    )
+
+
+def test_migrate_copies_host_accounts(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+
+    assert migrate_host_accounts(store, config=_config()) == 1
+
+    record = store.get("host-uid")
+    assert record is not None
+    assert record.name == "宿主账号"
+    assert record.token("SklandToken") == "host-skland"
+    assert record.token("KuroToken") == "host-kuro"
+    assert record.signed_on() == "2026-12-01"
+    assert migration_marker(store).exists()
+
+
+def test_migrate_is_idempotent_and_respects_user_deletes(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+    migrate_host_accounts(store, config=_config())
+
+    store.remove("host-uid")
+    assert migrate_host_accounts(store, config=_config()) == 0
+    assert store.load() == []
+
+
+def test_migrate_skips_when_store_already_has_accounts(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+    store.save([_record("local")])
+
+    assert migrate_host_accounts(store, config=_config()) == 0
+    assert [item.uid for item in store.load()] == ["local"]
+
+
+def test_facade_projects_store_and_tracks_revision(tmp_path):
+    store = AccountsStore(tmp_path / "accounts.json")
+    facade = CommunityFacade(store=store)
+    store.save([_record()])
+
+    account = facade.account("acc-1")
+    assert account is not None
+    assert account.name == "主账号"
+    assert account.tokens["SklandToken"] == "skland-token"
+    assert account.last_signed_on == ""
+
+    before = facade.revision()
+    import asyncio
+
+    asyncio.run(facade.save_credential("acc-1", "SklandToken", "rotated"))
+    assert facade.revision() == before + 1
+    assert facade.account("acc-1").tokens["SklandToken"] == "rotated"
+
+    asyncio.run(facade.mark_signed("acc-1"))
+    assert facade.account("acc-1").last_signed_on == datetime.now(tz=UTC8).strftime(
+        "%Y-%m-%d"
+    )
+
+
+def test_facade_save_credential_unknown_account_raises(tmp_path):
+    facade = CommunityFacade(store=AccountsStore(tmp_path / "accounts.json"))
+
+    with pytest.raises(ValueError, match="账号不存在"):
+        import asyncio
+
+        asyncio.run(facade.save_credential("missing", "SklandToken", "x"))
+
+
+def test_facade_create_update_delete(tmp_path):
+    """账号增删改都落盘，路径与代数同步变化。"""
+
+    store = AccountsStore(tmp_path / "accounts.json")
+    facade = CommunityFacade(store=store)
+
+    created = facade.create_account("小号")
+    assert created.name == "小号"
+    assert created.uid and store.get(created.uid) is not None
+
+    updated = facade.update_account(
+        created.uid,
+        name="大号",
+        enabled=False,
+        tokens={"KuroToken": "kuro-token"},
+        device_id="dev",
+    )
+    assert updated.name == "大号"
+    assert updated.enabled is False
+    assert updated.tokens["KuroToken"] == "kuro-token"
+    assert updated.device_id == "dev"
+    assert store.get(created.uid).token("KuroToken") == "kuro-token"
+
+    assert facade.delete_account(created.uid) is True
+    assert store.load() == []
+
+
+def test_facade_update_rejects_unknown_token_field(tmp_path):
+    """凭据字段名拼错时要报错，不能假装保存成功。"""
+
+    facade = CommunityFacade(store=AccountsStore(tmp_path / "accounts.json"))
+    account = facade.create_account()
+
+    with pytest.raises(ValueError, match="未知凭据字段"):
+        facade.update_account(account.uid, tokens={"NotAToken": "x"})

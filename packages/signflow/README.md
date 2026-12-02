@@ -29,4 +29,4 @@ python scripts/link_dev.py --auto-mas D:\GitHub\AUTO-MAS
 
 ## 许可证
 
-AGPL-3.0-or-later。第三方来源与许可见 [NOTICE.md](NOTICE.md)。
+AGPL-3.0-or-later。第三方来源与许可见 [NOTICE.md](https://github.com/AUTO-MAS-Project/SignFlow/blob/main/NOTICE.md)。

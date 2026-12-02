@@ -20,9 +20,10 @@
 #   Contact: DLmaster_361@163.com
 """签到门面契约：跳过判据、凭据回写失败、完成日期标记与平台合流。
 
-平台协议实现、凭据字段清单与结果契约都留在宿主，这里用假宿主只钉住插件
-自己新增的判断：哪些账号该跑、凭据写回失败怎么呈现、什么时候记完成日期。
-真实的网络签到流程成本太高且依赖账号，不在这里覆盖。
+平台协议实现与凭据字段清单留在宿主，签到编排（账号遍历、并发、回写与完成
+日期）已并入核心插件，这里用假门面只钉住插件自己的判断：哪些账号该跑、
+凭据写回失败怎么呈现、什么时候记完成日期。真实的网络签到流程成本太高且
+依赖账号，不在这里覆盖。
 """
 
 from __future__ import annotations
@@ -31,15 +32,15 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
-import signflow_sign.sign as sign_module
+import signflow.sign as sign_module
 from auto_mas_core.host.utils import UTC8
-from signflow_sign.sign import SignFacade, all_enabled_platforms_signed
+from signflow.sign import SignFacade, all_enabled_platforms_signed
 
 TODAY = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
 
 
 class _FakeProvider:
-    """宿主 provider 注册表条目里签到侧真正会用到的那两个字段。"""
+    """签到注册表条目里签到侧真正会用到的那两个字段。"""
 
     def __init__(self, token_field: str, log_name: str) -> None:
         self.token_field = token_field
@@ -47,7 +48,7 @@ class _FakeProvider:
 
 
 class _FakeRun:
-    """宿主 run_community_provider 的返回值形状。"""
+    """`run_provider` 的返回值形状。"""
 
     def __init__(
         self,
@@ -102,7 +103,7 @@ class _FakeCommunity:
         if self.save_error is not None:
             raise self.save_error
         self.saved.append((account_uid, field, value))
-        # 宿主写回会让下次投影读到新值，这里同步一份，收尾重读才走得通。
+        # 真实写回会让下次投影读到新值，这里同步一份，收尾重读才走得通。
         target = self.account(account_uid)
         if target is not None:
             target.tokens[field] = value
@@ -113,11 +114,10 @@ class _FakeCommunity:
 
 def _install(
     monkeypatch: Any,
-    community: _FakeCommunity,
     providers: list[_FakeProvider],
     runs: dict[str, _FakeRun],
 ) -> list[tuple[str, str]]:
-    """把门面依赖的三处宿主能力换成假实现，返回 provider 调用记录。"""
+    """把门面依赖的注册表与执行器换成假实现，返回 provider 调用记录。"""
 
     calls: list[tuple[str, str]] = []
 
@@ -128,23 +128,25 @@ def _install(
         account_name: str,
         account_uid: str,
         on_credential_update: Any = None,
+        on_platforms_resolved: Any = None,
     ) -> _FakeRun:
         calls.append((provider.token_field, token))
         run = runs[provider.token_field]
+        if on_platforms_resolved is not None:
+            await on_platforms_resolved(run.platforms)
         if on_credential_update is not None:
             for field, value in run.credential_updates.items():
                 try:
                     await on_credential_update(field, value)
                 except RuntimeError:
-                    # 宿主的真实 provider 会吞掉回调里的写回异常，把它留给
-                    # 编排层的收尾兜底；假 provider 保持同一行为，否则测出来
-                    # 的是「异常怎么冒泡」而不是「失败怎么被记录」。
+                    # 真实执行器会吞掉回调里的写回异常，把它留给编排层的
+                    # 收尾兜底；假执行器保持同一行为，否则测出来的是
+                    # 「异常怎么冒泡」而不是「失败怎么被记录」。
                     continue
         return run
 
-    monkeypatch.setattr(sign_module, "_community", lambda: community)
     monkeypatch.setattr(sign_module, "get_community_sign_providers", lambda: providers)
-    monkeypatch.setattr(sign_module, "run_community_provider", fake_run)
+    monkeypatch.setattr(sign_module, "run_provider", fake_run)
     return calls
 
 
@@ -156,12 +158,11 @@ def test_skips_disabled_account(monkeypatch: Any) -> None:
     )
     calls = _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {"SklandToken": _FakeRun(platforms=("森空岛",))},
     )
 
-    results = asyncio.run(SignFacade().run())
+    results = asyncio.run(SignFacade(community).run())
 
     assert results == []
     assert calls == []
@@ -175,15 +176,14 @@ def test_skips_account_signed_today_unless_forced(monkeypatch: Any) -> None:
     community = _FakeCommunity([account])
     calls = _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {"SklandToken": _FakeRun(platforms=("森空岛",))},
     )
 
-    assert asyncio.run(SignFacade().run()) == []
+    assert asyncio.run(SignFacade(community).run()) == []
     assert calls == []
 
-    asyncio.run(SignFacade().run(force=True))
+    asyncio.run(SignFacade(community).run(force=True))
     assert calls == [("SklandToken", "t")]
 
 
@@ -196,7 +196,6 @@ def test_cloud_genshin_reuses_miyoushe_cookie(monkeypatch: Any) -> None:
     )
     calls = _install(
         monkeypatch,
-        community,
         [
             _FakeProvider("MiyousheToken", "米游社"),
             _FakeProvider("CloudGenshinToken", "云原神"),
@@ -207,7 +206,7 @@ def test_cloud_genshin_reuses_miyoushe_cookie(monkeypatch: Any) -> None:
         },
     )
 
-    asyncio.run(SignFacade().run())
+    asyncio.run(SignFacade(community).run())
 
     # 云原神拿到的必须是米游社 Cookie 原文，而不是空串。
     assert ("CloudGenshinToken", cookie) in calls
@@ -220,7 +219,6 @@ def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> Non
     community.save_error = RuntimeError("disk full")
     _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {
             "SklandToken": _FakeRun(
@@ -229,7 +227,7 @@ def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> Non
         },
     )
 
-    results = asyncio.run(SignFacade().run())
+    results = asyncio.run(SignFacade(community).run())
 
     assert community.saved == []
     failure = [
@@ -250,7 +248,6 @@ def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
     community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
     _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {
             "SklandToken": _FakeRun(
@@ -269,7 +266,7 @@ def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
         },
     )
 
-    asyncio.run(SignFacade().run())
+    asyncio.run(SignFacade(community).run())
 
     assert community.marked == ["uid-1"]
 
@@ -282,7 +279,6 @@ def test_forced_run_marks_signed_only_when_all_platforms_done(
     community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
     _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {
             "SklandToken": _FakeRun(
@@ -301,7 +297,7 @@ def test_forced_run_marks_signed_only_when_all_platforms_done(
         },
     )
 
-    asyncio.run(SignFacade().run(force=True))
+    asyncio.run(SignFacade(community).run(force=True))
     assert community.marked == []
 
 
@@ -311,12 +307,11 @@ def test_no_configured_credential_yields_no_results(monkeypatch: Any) -> None:
     community = _FakeCommunity([_FakeAccount("uid-1")])
     calls = _install(
         monkeypatch,
-        community,
         [_FakeProvider("SklandToken", "森空岛")],
         {"SklandToken": _FakeRun(platforms=("森空岛",))},
     )
 
-    assert asyncio.run(SignFacade().run()) == []
+    assert asyncio.run(SignFacade(community).run()) == []
     assert calls == []
 
 
@@ -340,3 +335,32 @@ def test_all_enabled_platforms_signed_requires_every_platform() -> None:
     assert not all_enabled_platforms_signed(
         results, account_uid="uid-1", enabled_platforms=[]
     )
+
+
+def test_provider_fan_out_is_bounded(monkeypatch: Any) -> None:
+    """平台并发受信号量约束：账号再多也不会一轮把平台全部打满。"""
+
+    providers = [_FakeProvider(f"Token{index}", f"平台{index}") for index in range(6)]
+    tokens = {provider.token_field: "token" for provider in providers}
+    community = _FakeCommunity([_FakeAccount("uid-1", tokens=tokens)])
+    state = {"active": 0, "peak": 0}
+
+    async def fake_run(provider: _FakeProvider, token: str, **kwargs: Any) -> _FakeRun:
+        state["active"] += 1
+        state["peak"] = max(state["peak"], state["active"])
+        try:
+            await asyncio.sleep(0.01)
+        finally:
+            state["active"] -= 1
+        return _FakeRun(platforms=(provider.log_name,))
+
+    monkeypatch.setattr(
+        sign_module, "get_community_sign_providers", lambda: tuple(providers)
+    )
+    monkeypatch.setattr(sign_module, "run_provider", fake_run)
+
+    asyncio.run(SignFacade(community).run())
+
+    assert state["peak"] <= sign_module._MAX_CONCURRENT_PROVIDERS
+    # 如果信号量写错成串行，peak 会是 1，这条能区分「限流」与「退化」。
+    assert state["peak"] > 1

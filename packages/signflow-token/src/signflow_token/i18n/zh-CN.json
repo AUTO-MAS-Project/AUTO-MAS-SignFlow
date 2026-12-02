@@ -1,0 +1,7 @@
+{
+  "plugins.signflow_token.market.name": "SignFlow Token 获取",
+  "plugins.signflow_token.market.summary": "通过扫码、短信或账密获取各游戏社区 Token，凭据仅保存在本机。",
+  "plugins.signflow_token.config.Captcha.label": "人机验证",
+  "plugins.signflow_token.config.Captcha.Mode.label": "验证方式",
+  "plugins.signflow_token.config.Captcha.YunmaToken.label": "云码 API 密钥"
+}

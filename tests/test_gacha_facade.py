@@ -212,16 +212,33 @@ def test_fetch_reports_account_without_skland_token(tmp_path, monkeypatch) -> No
 
 
 def test_fetch_rejects_while_another_read_is_running(tmp_path) -> None:
-    """同一时刻只允许一个读取；重复触发直接失败而不是排队堆积。"""
+    """同一账号同一时刻只允许一个读取；重复触发直接失败而不是排队堆积。"""
 
     facade = _facade(tmp_path)
-    lock_held = facade._lock
+    lock_held = facade._lock_for("a")
 
     async def run() -> None:
         async with lock_held:
             with pytest.raises(ValueError, match="正在读取"):
                 await facade.fetch(
                     "arknights", account_uid="a", player_uid="1001", max_pages=1
+                )
+
+    asyncio.run(run())
+
+
+def test_fetch_locks_are_per_account(tmp_path, monkeypatch) -> None:
+    """A 账号读取时不阻塞 B 账号：锁的粒度是账号，不是整个插件。"""
+
+    _patch_community(monkeypatch, _Community(_Account({})))
+    facade = _facade(tmp_path)
+
+    async def run() -> None:
+        async with facade._lock_for("a"):
+            # 若还是全局锁，这里会报「正在读取」；按账号分锁则应走到凭据检查。
+            with pytest.raises(ValueError, match="尚未登录森空岛"):
+                await facade.fetch(
+                    "arknights", account_uid="b", player_uid="1002", max_pages=1
                 )
 
     asyncio.run(run())

@@ -61,13 +61,23 @@ _PROTOCOLS: dict[
 class GachaFacade:
     """抽卡记录的读取与查询入口；不持配置，不判断授权开关。"""
 
-    __slots__ = ("_store", "_lock")
+    __slots__ = ("_store", "_locks")
 
     def __init__(self, store: GachaStore | None = None) -> None:
         """允许注入存档实现，测试与将来的多存档共用一份编排。"""
 
         self._store = store if store is not None else GachaStore()
-        self._lock = asyncio.Lock()
+        # 锁按账号分开：A 账号在翻页时，B 账号仍能读自己的记录。
+        # 存档写入本身是整份覆盖，仍由 `_store.merge` 内的读改写串行保证。
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock_for(self, account_uid: str) -> asyncio.Lock:
+        """取账号专属锁；账号数量有限，不做回收。"""
+
+        lock = self._locks.get(account_uid)
+        if lock is None:
+            lock = self._locks[account_uid] = asyncio.Lock()
+        return lock
 
     def supported_games(self) -> tuple[str, ...]:
         """返回已登记协议的游戏；其余游戏只有结构预留，读取会明确报错。"""
@@ -155,10 +165,11 @@ class GachaFacade:
             raise ValueError("抽卡记录暂未支持该游戏")
         if not player_uid.strip():
             raise ValueError("请填写游戏 UID")
-        if self._lock.locked():
-            raise ValueError("抽卡记录正在读取，请稍后重试")
+        lock = self._lock_for(account_uid)
+        if lock.locked():
+            raise ValueError("该账号的抽卡记录正在读取，请稍后重试")
 
-        async with self._lock:
+        async with lock:
             credential = self._credential(account_uid)
             records, warnings = await self._read(
                 protocol, credential, player_uid.strip(), max_pages
@@ -193,13 +204,13 @@ class GachaFacade:
         player_uid: str,
         max_pages: int,
     ) -> tuple[list[GachaRecord], list[str]]:
-        """在宿主社区客户端上跑一次协议；客户端负责代理与 DNS 回退。"""
+        """在核心插件的社区客户端上跑一次协议；客户端负责代理与 DNS 回退。"""
 
-        from app.tools.common.community.http import create_community_client
         from auto_mas_core import Plugin
+        from signflow.http import create_community_client
 
         proxy = Plugin.services.require("signflow.community")().proxy()
-        # 客户端由宿主提供，代理、DNS 回退与 trust_env 都在里面配好了；
+        # 客户端由核心插件提供，代理、DNS 回退与 trust_env 都在里面配好了；
         # 这里只借用它，不另造 http 连接层。
         async with create_community_client(proxy) as client:
             return await protocol(client, credential, player_uid, max_pages=max_pages)

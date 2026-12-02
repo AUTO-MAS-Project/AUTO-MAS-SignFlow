@@ -1,0 +1,7 @@
+{
+  "plugins.signflow_token.market.name": "SignFlow Token Access",
+  "plugins.signflow_token.market.summary": "Obtains game community tokens via QR code, SMS or credentials. Credentials stay on this machine.",
+  "plugins.signflow_token.config.Captcha.label": "CAPTCHA",
+  "plugins.signflow_token.config.Captcha.Mode.label": "Verification method",
+  "plugins.signflow_token.config.Captcha.YunmaToken.label": "Yunma API key"
+}

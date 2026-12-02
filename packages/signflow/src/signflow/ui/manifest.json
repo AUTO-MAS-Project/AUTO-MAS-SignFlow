@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "pages": {
+    "settings": {
+      "web": {
+        "entry": "index.html",
+        "panelApi": 1
+      }
+    }
+  },
+  "bindings": [
+    {
+      "surface": "settings"
+    },
+    {
+      "surface": "tools",
+      "page": "settings"
+    }
+  ]
+}

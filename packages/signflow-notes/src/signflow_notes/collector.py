@@ -78,6 +78,22 @@ def _community() -> Any:
     return Plugin.services.require("signflow.community")()
 
 
+def _activity_cache_seconds(community: Any) -> float:
+    """读取便笺缓存有效期：以核心插件配置为准，读不到时用本地默认值。
+
+    缓存对象由本插件持有，但配置面在核心插件上；门面没提供读取方法时
+    退回本地常量，保证旧核心与本插件混装时仍然能查便笺。
+    """
+
+    probe = getattr(community, "note_cache_ttl", None)
+    if callable(probe):
+        try:
+            return float(probe())
+        except Exception:
+            pass
+    return _ACTIVITY_CACHE_SECONDS
+
+
 def _raw_token(account: Any, token_field: str) -> str:
     """读取账号投影里的凭据原文，缺字段时退回空串。
 
@@ -119,44 +135,14 @@ class ActivityCollector:
     # ──────────────── 配置信号 ────────────────
 
     def attach(self) -> None:
-        """订阅宿主配置变动信号，用于失效便笺缓存。
+        """清空缓存，准备接收查询。
 
-        插件没有宿主那样的配置钩子，只能自己订阅：账号组成员、账号组集合、
-        便笺开关与代理地址四处任一变动都要清缓存。重复启用时先解订再订阅，
-        否则宿主会以「重复订阅同一 (phase, kind, group, field, sender)」拒绝。
+        账号数据已经搬到核心插件的账号文件里，宿主配置不再有
+        `GameSign_Accounts` 节点可订阅；缓存按核心门面的变更代数分代，
+        账号一改代数就变，旧缓存自然不会再命中。
         """
 
-        from auto_mas_core.host.core import Config
-
         self.detach()
-        tools_config = Config.ToolsConfig
-        plans: list[tuple[Any, dict[str, str]]] = [
-            (tools_config.SignFlow_Accounts, {"phase": "runtime"}),
-            (
-                tools_config,
-                {"phase": "runtime", "group": "SignFlow", "field": "ActivityEnabled"},
-            ),
-            (
-                Config.setting,
-                {"phase": "runtime", "group": "Update", "field": "ProxyAddress"},
-            ),
-        ]
-        # 账号组成员在配置里是集合成员，只能从集合的类型表里取到成员 Entry 类
-        account_type = tools_config.SignFlow_Accounts.entry_types.get(
-            "SignFlowAccountGroup"
-        )
-        if account_type is not None:
-            plans.append(
-                (account_type, {"phase": "runtime", "group": "SignFlowAccount"})
-            )
-        for node, options in plans:
-            try:
-                node.connect(self._invalidate, **options)
-            except Exception as error:
-                # 订阅失败只让缓存退化为按 TTL 过期，不能让便笺插件起不来
-                logger.warning(f"便笺缓存订阅失败: {error}")
-                continue
-            self._subscriptions.append((node, options))
         self._invalidate(None, None)
 
     def detach(self) -> None:
@@ -171,6 +157,23 @@ class ActivityCollector:
 
     # ──────────────── 查询 ────────────────
 
+    @staticmethod
+    def _credential_writer(community: Any, account_uid: str, token_field: str):
+        """构造平台刷新凭据后的回写回调。
+
+        平台实现只把「序列化后的新凭据」交回来；写哪个账号的哪个字段由
+        这里决定。回写失败只告警：便笺查询本身是只读的，不能因为一次
+        落盘失败就把整轮结果丢掉。
+        """
+
+        async def _write(serialized: str) -> None:
+            try:
+                await community.save_credential(account_uid, token_field, serialized)
+            except Exception as error:
+                logger.warning(f"便笺凭据回写失败: {type(error).__name__}: {error}")
+
+        return _write
+
     async def query(
         self,
         account_ids: Sequence[str] | None = None,
@@ -179,13 +182,15 @@ class ActivityCollector:
     ) -> tuple[CommunityActivitySnapshot, ...]:
         """按账号缓存便笺；并发查询等待后仅补查尚未缓存的账号。"""
 
-        from auto_mas_core.host.core import Config
-
         async with self._lock:
             while True:
-                if Config.ToolsConfig.SignFlow.ActivityEnabled is False:
-                    return ()
-                config_id = id(Config.ToolsConfig)
+                try:
+                    community = _community()
+                except Exception as error:
+                    raise ValueError(
+                        "游戏社区核心插件未启用，无法查询日常便笺"
+                    ) from error
+                generation = community.revision()
                 selected_ids = tuple(
                     item.uid for item in self._selected_accounts(account_ids)
                 )
@@ -193,7 +198,7 @@ class ActivityCollector:
                 results: dict[str, tuple[CommunityActivitySnapshot, ...]] = {}
                 missing_ids: list[str] = []
                 for account_uid in selected_ids:
-                    entry = self._cache.get((config_id, account_uid))
+                    entry = self._cache.get((generation, account_uid))
                     if entry is not None and now < entry.expires_at:
                         results[account_uid] = entry.snapshots
                     else:
@@ -201,7 +206,7 @@ class ActivityCollector:
                 if not missing_ids:
                     return tuple(item for uid in selected_ids for item in results[uid])
                 revision = self._revision
-                resolved_proxy = proxy if proxy is not None else _community().proxy()
+                resolved_proxy = proxy if proxy is not None else community.proxy()
                 try:
                     collected = await self.collect(missing_ids, proxy=resolved_proxy)
                 except ValueError:
@@ -246,9 +251,9 @@ class ActivityCollector:
                         if any(
                             item.status not in ("success", "empty") for item in items
                         )
-                        else _ACTIVITY_CACHE_SECONDS
+                        else _activity_cache_seconds(community)
                     )
-                    self._cache[(config_id, account_uid)] = _ActivityCacheEntry(
+                    self._cache[(generation, account_uid)] = _ActivityCacheEntry(
                         snapshots=items, expires_at=completed_at + ttl
                     )
                     results[account_uid] = items
@@ -297,6 +302,11 @@ class ActivityCollector:
                     platform=definition.platform,
                     raw_credential=token,
                     proxy=resolved_proxy,
+                    # 森空岛会在查询时轮换凭据；只查询不写回，账号组里的
+                    # token 会越来越旧，直到某天整组失效。
+                    on_credential_update=self._credential_writer(
+                        community, account_uid, token_field
+                    ),
                 )
                 try:
                     discovered = await provider.discover_roles(

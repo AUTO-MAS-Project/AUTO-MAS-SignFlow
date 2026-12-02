@@ -23,19 +23,23 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from auto_mas_core import ExtensionPlugin
 from fastapi import APIRouter
 
 from .accounts import CommunityFacade
 from .api import router as community_router
 from .config import SignFlowConfig
+from .reports import ReportStore
+from .schedule import SignScheduler
+from .sign import SignFacade
 
 
 class Plugin(ExtensionPlugin):
     """游戏社区核心插件。
 
-    只提供账号、凭据与平台协议门面，不直接执行签到：签到编排在
-    `signflow-sign` 附属插件，本插件只把账号与代理投影交给它。
+    核心插件承担签到主功能：账号、凭据与平台协议门面，签到编排也在这里。
     便笺采集在 `signflow-notes` 附属插件，本插件不再转发宿主便笺实现。
     """
 
@@ -47,17 +51,42 @@ class Plugin(ExtensionPlugin):
     api_router = APIRouter()
     api_router.include_router(community_router)
 
-    # 附属插件（便笺 / 签到 / 抽卡 / Token）以服务名依赖本插件，未启用时无法启用。
+    # 附属插件（便笺 / 抽卡 / Token）以服务名依赖本插件，未启用时无法启用。
     # 一个能力一个服务名：附属插件只声明自己真正要用的那一个，接口面越小越不容易被误用。
     provides_services = {
         "signflow.community": "community",
+        "signflow.sign": "run_sign_in",
     }
 
     def __init__(self, config=None, record=None):
-        """初始化核心插件，预先持有唯一的账号门面实例。"""
+        """初始化核心插件，预先持有唯一的账号门面与签到门面实例。"""
 
         super().__init__(config=config, record=record)
-        self._facade = CommunityFacade()
+        self._facade = CommunityFacade(self._note_cache_ttl)
+        self._sign = SignFacade(self._facade)
+        self._reports = ReportStore()
+        self._scheduler = SignScheduler(self)
+
+    def sign_settings(self) -> SimpleNamespace:
+        """返回签到调度设置；无配置时视为关闭，避免测试或预览环境自动跑签到。"""
+
+        settings = getattr(self.config, "Sign", None)
+        if settings is None:
+            return SimpleNamespace(enabled=False, time="08:00", notify=False)
+        return SimpleNamespace(
+            enabled=settings.Enabled,
+            time=settings.Time,
+            notify=settings.Notify,
+        )
+
+    def _note_cache_ttl(self) -> float:
+        """读取本插件配置里的便笺缓存有效期（秒）。
+
+        便笺缓存由 `signflow-notes` 持有，但缓存策略属于核心插件的配置面，
+        所以由核心把配置值经门面交给它，避免两边各存一份默认值。
+        """
+
+        return float(self.config.Cache.ActivityTtlSeconds)
 
     def community(self) -> CommunityFacade:
         """返回社区账号与凭据门面，供附属插件取用。
@@ -67,3 +96,50 @@ class Plugin(ExtensionPlugin):
         """
 
         return self._facade
+
+    async def run_sign_in(self, force: bool = False) -> list[dict[str, object]]:
+        """执行一轮社区签到。
+
+        本插件持有账号与签到编排，页面、调度与外部调用都经这个方法触发；
+        结果列表由调用方决定落盘与展示形式。
+        """
+
+        results = await self._sign.run(force=force)
+        if results:
+            self._reports.save(results)
+        return results
+
+    async def on_enable(self) -> None:
+        """插件启用时把宿主账号搬进来。
+
+        只搬一次：迁完落 `.migrated` 标记，用户之后在插件里增删账号不会被
+        旧配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上这里是空操作。
+        """
+
+        from .migrate import migrate_host_accounts
+
+        await super().on_enable()
+        count = migrate_host_accounts(self._facade.store)
+        if count:
+            from auto_mas_core.host.utils import get_logger
+
+            get_logger("游戏社区").info(f"已从宿主配置迁移 {count} 个社区账号")
+        self._scheduler.start()
+
+    async def on_disable(self) -> None:
+        """停用、卸载与拆卸都先停掉每日循环，再交给宿主收尾。"""
+
+        await self._scheduler.stop()
+        await super().on_disable()
+
+    async def on_unload(self) -> None:
+        """卸载前同样收掉每日循环，避免宿主进程里留下孤儿任务。"""
+
+        await self._scheduler.stop()
+        await super().on_unload()
+
+    async def on_teardown(self) -> None:
+        """拆卸前兜底取消循环；重复调用是幂等的。"""
+
+        await self._scheduler.stop()
+        await super().on_teardown()

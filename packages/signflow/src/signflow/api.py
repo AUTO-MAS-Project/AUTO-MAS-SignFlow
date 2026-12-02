@@ -27,17 +27,57 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from urllib.parse import urlsplit
+
 from auto_mas_core import Plugin, PluginError
 from auto_mas_core.host.models_schema import OutBase
 from auto_mas_core.host.utils import get_logger
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-__all__ = ["router"]
+__all__ = ["require_host_ui", "router"]
 
 router = APIRouter(prefix="/api/plugin/signflow", tags=["游戏社区"])
 
 logger = get_logger("SignFlow 社区 API")
+
+_PLUGIN_ID = "signflow"
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def require_host_ui(request: Request) -> None:
+    """校验写请求确实来自本机宿主界面。
+
+    宿主桥转发 `panel.request` 时会带上 `X-Plugin-Ui-Provider/Activation/Page`，
+    但宿主自己的页面不发这些头，所以这里只做「带了就必须自洽」的校验：来源端口
+    不是本机、Origin 不是本机、面板身份指向别的插件，或只给了部分头，一律拒绝。
+    这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
+    """
+
+    client = request.client
+    if client is None or client.host not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="此接口只允许本机调用")
+
+    origin = request.headers.get("origin", "")
+    if origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="请求来源不受信任")
+
+    provider = request.headers.get("x-plugin-ui-provider", "")
+    activation = request.headers.get("x-plugin-ui-activation", "")
+    page = request.headers.get("x-plugin-ui-page", "")
+    if provider and provider != _PLUGIN_ID:
+        raise HTTPException(status_code=403, detail="面板身份与插件不符")
+    if not provider and (activation or page):
+        raise HTTPException(status_code=403, detail="缺少面板身份")
+
+
+# 读写接口都挂来源校验：只读接口虽然不改数据，但会带出便笺、抽卡记录和
+# 凭据状态，仍然只该由本机页面调用。宿主页面用 fetch 直调、不带
+# X-Plugin-Ui-* 头，所以 require_host_ui 对「没有头但来源是本机」放行。
+_readable = [Depends(require_host_ui)]
+_writable = [Depends(require_host_ui)]
 
 
 class NotesQueryIn(BaseModel):
@@ -59,7 +99,12 @@ class NotesQueryOut(OutBase):
     data: list[dict[str, object]] = Field(default_factory=list)
 
 
-@router.post("/notes/query", summary="查询日常便笺", response_model=NotesQueryOut)
+@router.post(
+    "/notes/query",
+    summary="查询日常便笺",
+    response_model=NotesQueryOut,
+    dependencies=_readable,
+)
 async def query_daily_notes(
     payload: NotesQueryIn = Body(...),
 ) -> NotesQueryOut:
@@ -121,7 +166,9 @@ class GachaFetchIn(BaseModel):
 
     game: str = Field(default="arknights", description="游戏标识，如 arknights")
     accountUid: str = Field(default="", description="账号组 UID，读取其森空岛凭据")
-    playerUid: str = Field(min_length=1, max_length=120, description="游戏 UID")
+    # 不在模型层设 min_length：空 UID 交给服务层抛 ValueError，前端才能
+    # 收到和别的接口一致的 code/message，而不是 FastAPI 的 422 detail。
+    playerUid: str = Field(max_length=120, description="游戏 UID")
     maxPages: int = Field(default=100, ge=1, le=500, description="单个卡池最多翻页数")
 
 
@@ -159,7 +206,10 @@ def _gacha_service(name: str):
 
 
 @router.get(
-    "/gacha/games", summary="查询已支持的抽卡游戏", response_model=GachaGamesOut
+    "/gacha/games",
+    summary="查询已支持的抽卡游戏",
+    response_model=GachaGamesOut,
+    dependencies=_readable,
 )
 async def get_gacha_games() -> GachaGamesOut:
     """返回抽卡插件已接通协议的游戏列表。"""
@@ -177,7 +227,12 @@ async def get_gacha_games() -> GachaGamesOut:
     return GachaGamesOut(message=f"共 {len(games)} 个游戏已支持", games=list(games))
 
 
-@router.post("/gacha/query", summary="查询抽卡记录", response_model=GachaQueryOut)
+@router.post(
+    "/gacha/query",
+    summary="查询抽卡记录",
+    response_model=GachaQueryOut,
+    dependencies=_readable,
+)
 async def query_gacha_records(payload: GachaQueryIn = Body(...)) -> GachaQueryOut:
     """查询已入库的抽卡记录，按游戏、角色与卡池筛选后分页。"""
 
@@ -209,7 +264,12 @@ async def query_gacha_records(payload: GachaQueryIn = Body(...)) -> GachaQueryOu
     )
 
 
-@router.post("/gacha/fetch", summary="读取抽卡记录", response_model=GachaFetchOut)
+@router.post(
+    "/gacha/fetch",
+    summary="读取抽卡记录",
+    response_model=GachaFetchOut,
+    dependencies=_writable,
+)
 async def fetch_gacha_records(payload: GachaFetchIn = Body(...)) -> GachaFetchOut:
     """读取一个角色的抽卡记录并入库存档。
 
@@ -286,7 +346,12 @@ class TokenRefreshOut(OutBase):
     items: list[dict[str, object]] = Field(default_factory=list)
 
 
-@router.post("/token/status", summary="盘点凭据状态", response_model=TokenStatusOut)
+@router.post(
+    "/token/status",
+    summary="盘点凭据状态",
+    response_model=TokenStatusOut,
+    dependencies=_readable,
+)
 async def query_token_status(payload: TokenStatusIn = Body(...)) -> TokenStatusOut:
     """按账号组盘点各平台社区凭据的配置与格式状态。"""
 
@@ -305,7 +370,12 @@ async def query_token_status(payload: TokenStatusIn = Body(...)) -> TokenStatusO
     return TokenStatusOut(message=f"共 {len(data)} 个账号组", data=list(data))
 
 
-@router.post("/token/refresh", summary="刷新凭据", response_model=TokenRefreshOut)
+@router.post(
+    "/token/refresh",
+    summary="刷新凭据",
+    response_model=TokenRefreshOut,
+    dependencies=_writable,
+)
 async def refresh_token_credential(
     payload: TokenRefreshIn = Body(...),
 ) -> TokenRefreshOut:
@@ -384,7 +454,10 @@ class TokenLoginSubmitOut(OutBase):
 
 
 @router.post(
-    "/token/login/open", summary="开启短信登录", response_model=TokenLoginOpenOut
+    "/token/login/open",
+    summary="开启短信登录",
+    response_model=TokenLoginOpenOut,
+    dependencies=_writable,
 )
 async def open_token_login(payload: TokenLoginOpenIn = Body(...)) -> TokenLoginOpenOut:
     """为指定账号组开启一次库街区短信登录会话。"""
@@ -409,7 +482,10 @@ async def open_token_login(payload: TokenLoginOpenIn = Body(...)) -> TokenLoginO
 
 
 @router.post(
-    "/token/login/send", summary="发送短信验证码", response_model=TokenLoginSendOut
+    "/token/login/send",
+    summary="发送短信验证码",
+    response_model=TokenLoginSendOut,
+    dependencies=_writable,
 )
 async def send_token_login_code(
     payload: TokenLoginSendIn = Body(...),
@@ -443,6 +519,7 @@ async def send_token_login_code(
     "/token/login/submit",
     summary="提交短信验证码",
     response_model=TokenLoginSubmitOut,
+    dependencies=_writable,
 )
 async def submit_token_login_code(
     payload: TokenLoginSubmitIn = Body(...),
@@ -468,3 +545,259 @@ async def submit_token_login_code(
         uid=str(result.get("uid") or ""),
         field=str(result.get("field") or ""),
     )
+
+
+# ──────────────── 账号管理 ────────────────
+
+
+class AccountOut(BaseModel):
+    """账号的对外视图：只给凭据是否已配置，不回传任何凭据内容。"""
+
+    uid: str
+    name: str
+    enabled: bool
+    lastSignedOn: str = ""
+    configured: list[str] = Field(default_factory=list)
+
+
+class AccountsOut(OutBase):
+    """账号列表。"""
+
+    accounts: list[AccountOut] = Field(default_factory=list)
+
+
+class AccountCreateIn(BaseModel):
+    """新建账号入参；凭据随后由登录或手动填写补齐。"""
+
+    name: str = ""
+
+
+class AccountUpdateIn(BaseModel):
+    """修改账号入参；未提供的字段保持原值，凭据传空串表示清除。"""
+
+    name: str | None = None
+    enabled: bool | None = None
+    tokens: dict[str, str] | None = None
+    deviceId: str | None = None
+    deviceFp: str | None = None
+
+
+class AccountDeleteOut(OutBase):
+    """删除结果。"""
+
+
+class SignRunIn(BaseModel):
+    """签到触发入参。"""
+
+    force: bool = Field(default=False, description="强制签到：忽略今天已签过的记录")
+
+
+class SignRunOut(OutBase):
+    """一轮签到结果。"""
+
+    results: list[dict[str, object]] = Field(default_factory=list)
+    signed: int = 0
+    skipped: int = 0
+    failed: int = 0
+
+
+class SignResultOut(OutBase):
+    """最近一次落盘的签到结果。"""
+
+    finishedAt: str | None = None
+    results: list[dict[str, object]] = Field(default_factory=list)
+
+
+def _community_facade():
+    """取核心插件的账号门面；核心自身未注册时返回 `(None, 原因)`。"""
+
+    service, reason = _service("signflow.community", "游戏社区核心插件未启用")
+    if service is None:
+        return None, reason
+    try:
+        return service(), ""
+    except Exception:
+        logger.opt(exception=True).warning("取社区账号门面失败")
+        return None, "游戏社区核心插件未就绪"
+
+
+def _account_out(account) -> AccountOut:
+    """把账号投影转成对外视图，凭据只暴露字段名。"""
+
+    return AccountOut(
+        uid=account.uid,
+        name=account.name,
+        enabled=account.enabled,
+        lastSignedOn=account.last_signed_on,
+        configured=sorted(name for name, value in account.tokens.items() if value),
+    )
+
+
+@router.get(
+    "/accounts",
+    summary="列出社区账号",
+    response_model=AccountsOut,
+    dependencies=_readable,
+)
+async def list_accounts() -> AccountsOut:
+    """返回全部社区账号；凭据只报「已配置」不回报文。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return AccountsOut(code=400, status="error", message=reason)
+    return AccountsOut(accounts=[_account_out(item) for item in facade.accounts()])
+
+
+@router.post(
+    "/accounts",
+    summary="新建社区账号",
+    response_model=AccountOut,
+    dependencies=_writable,
+)
+async def create_account(payload: AccountCreateIn = Body(...)) -> AccountOut:
+    """新建空账号，返回带 uid 的账号视图。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return AccountOut(
+            code=400, status="error", message=reason, uid="", name="", enabled=False
+        )
+    account = facade.create_account(payload.name)
+    return _account_out(account)
+
+
+@router.patch(
+    "/accounts/{account_uid}",
+    summary="修改社区账号",
+    response_model=AccountOut,
+    dependencies=_writable,
+)
+async def update_account(
+    account_uid: str, payload: AccountUpdateIn = Body(...)
+) -> AccountOut:
+    """改名、启停或改凭据；凭据字段名不合法时回 400。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return AccountOut(
+            code=400, status="error", message=reason, uid="", name="", enabled=False
+        )
+    try:
+        account = facade.update_account(
+            account_uid,
+            name=payload.name,
+            enabled=payload.enabled,
+            tokens=payload.tokens,
+            device_id=payload.deviceId,
+            device_fp=payload.deviceFp,
+        )
+    except ValueError as error:
+        return AccountOut(
+            code=400,
+            status="error",
+            message=str(error),
+            uid=account_uid,
+            name="",
+            enabled=False,
+        )
+    return _account_out(account)
+
+
+@router.delete(
+    "/accounts/{account_uid}",
+    summary="删除社区账号",
+    response_model=AccountDeleteOut,
+    dependencies=_writable,
+)
+async def delete_account(account_uid: str) -> AccountDeleteOut:
+    """删除账号；不存在时回 404 语义的 400 而不是静默成功。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return AccountDeleteOut(code=400, status="error", message=reason)
+    if not facade.delete_account(account_uid):
+        return AccountDeleteOut(code=400, status="error", message="账号不存在")
+    return AccountDeleteOut(message="已删除")
+
+
+@router.post(
+    "/sign/run",
+    summary="执行一轮签到",
+    response_model=SignRunOut,
+    dependencies=_writable,
+)
+async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRunOut:
+    """跑一轮签到并返回结果列表；落盘与通知由调用方决定。"""
+
+    service, reason = _service("signflow.sign", "游戏社区核心插件未启用")
+    if service is None:
+        return SignRunOut(code=400, status="error", message=reason)
+
+    try:
+        results = await service(force=payload.force)
+    except ValueError as error:
+        return SignRunOut(code=400, status="error", message=str(error))
+    except Exception:
+        logger.opt(exception=True).warning("社区签到失败")
+        return SignRunOut(code=500, status="error", message="社区签到失败")
+
+    signed = sum(1 for item in results if item.get("status") == "成功")
+    skipped = sum(1 for item in results if item.get("status") == "已签到")
+    failed = sum(1 for item in results if item.get("status") == "失败")
+    return SignRunOut(
+        message=f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}",
+        results=list(results),
+        signed=signed,
+        skipped=skipped,
+        failed=failed,
+    )
+
+
+@router.get(
+    "/sign/result",
+    summary="读取最近一次签到结果",
+    response_model=SignResultOut,
+    dependencies=_readable,
+)
+async def last_sign_result() -> SignResultOut:
+    """页面重开或宿主重启后仍能展示上一轮结果。"""
+
+    from .reports import ReportStore
+
+    payload = ReportStore().load()
+    if payload is None:
+        return SignResultOut(message="暂无签到记录")
+    return SignResultOut(
+        finishedAt=str(payload.get("finished_at") or "") or None,
+        results=[
+            dict(item) for item in payload.get("results", []) if isinstance(item, dict)
+        ],
+    )
+
+
+_UI_INDEX = Path(__file__).resolve().parent / "ui" / "index.html"
+
+
+@router.get(
+    "/page",
+    summary="插件页面",
+    include_in_schema=False,
+    response_class=HTMLResponse,
+)
+async def plugin_page() -> HTMLResponse:
+    """返回插件自带的整页界面，便于脱离宿主单独预览。
+
+    宿主把 `/api/plugin/<id>/ui` 前缀保留给 `ui/manifest.json` 声明的界面资源，
+    插件路由不能占用它，因此这里用 `/page`；宿主中的正式入口是
+    `/api/plugin/signflow/ui/<revision>/index.html`，数据统一走
+    `/api/plugin/signflow/*`。
+    """
+
+    try:
+        html = _UI_INDEX.read_text(encoding="utf-8")
+    except OSError:
+        logger.opt(exception=True).warning("游戏社区插件页面缺失")
+        return HTMLResponse(
+            "<p>插件页面缺失，请重新安装 SignFlow 插件</p>", status_code=404
+        )
+    return HTMLResponse(html)
