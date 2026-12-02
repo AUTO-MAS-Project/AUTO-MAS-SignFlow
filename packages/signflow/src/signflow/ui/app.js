@@ -36,6 +36,32 @@ const ERROR_TEXT = {
   invalid_params: "请求参数不合法，请刷新页面后重试",
 };
 
+// 面板挂在沙箱 iframe 里，window.confirm 会被静默拦掉（恒返回 false），点按钮
+// 跟没反应一样。改成两步确认：第一次点击把按钮换成「再点一次确认」，五秒内
+// 再点才真正执行，超时自动复位。
+function armConfirm(button, hint, execute) {
+  if (!button) {
+    execute();
+    return;
+  }
+  if (button.dataset.armed === "1") {
+    clearTimeout(button._armTimer);
+    delete button.dataset.armed;
+    button.textContent = button.dataset.label || "确定";
+    execute();
+    return;
+  }
+  button.dataset.label = button.textContent;
+  button.dataset.armed = "1";
+  button.textContent = "再点一次确认";
+  toast(hint, true);
+  clearTimeout(button._armTimer);
+  button._armTimer = setTimeout(() => {
+    delete button.dataset.armed;
+    button.textContent = button.dataset.label;
+  }, 5000);
+}
+
 function describeError(error) {
   const text = String((error && error.message) || error || "").trim();
   return ERROR_TEXT[text] || text || "请求失败";
@@ -200,29 +226,35 @@ function renderAccounts() {
         await loadAccounts();
       } catch (error) { toast(describeError(error), true); }
     };
-    card.querySelector(".acc-clear").onclick = async () => {
+    card.querySelector(".acc-clear").onclick = (event) => {
       if (state.locked) return toast(READONLY_HINT, true);
       const account = state.accounts.find((item) => item.uid === uid);
       const fields = (account && account.configured) || [];
       if (!fields.length) return toast("这个账号还没有已保存的凭据");
       const labels = fields.map((field) => TOKEN_LABELS[field] || field).join("、");
-      if (!confirm(`将清除已保存的凭据：${labels}。清除后需要重新粘贴，确定吗？`)) return;
-      const tokens = {};
-      fields.forEach((field) => { tokens[field] = ""; });
-      try {
-        await api(`/accounts/${encodeURIComponent(uid)}`, "PATCH", { tokens });
-        toast("已清除凭据");
-        await loadAccounts();
-      } catch (error) { toast(describeError(error), true); }
+      armConfirm(
+        event.currentTarget,
+        `将清除已保存的凭据：${labels}。清除后需要重新粘贴。`,
+        async () => {
+          const tokens = {};
+          fields.forEach((field) => { tokens[field] = ""; });
+          try {
+            await api(`/accounts/${encodeURIComponent(uid)}`, "PATCH", { tokens });
+            toast("已清除凭据");
+            await loadAccounts();
+          } catch (error) { toast(describeError(error), true); }
+        },
+      );
     };
-    card.querySelector(".acc-delete").onclick = async () => {
+    card.querySelector(".acc-delete").onclick = (event) => {
       if (state.locked) return toast(READONLY_HINT, true);
-      if (!confirm("删除后该账号的凭据也一并消失，确定吗？")) return;
-      try {
-        await api(`/accounts/${encodeURIComponent(uid)}`, "DELETE");
-        toast("已删除");
-        await loadAccounts();
-      } catch (error) { toast(describeError(error), true); }
+      armConfirm(event.currentTarget, "删除后该账号的凭据也一并消失。", async () => {
+        try {
+          await api(`/accounts/${encodeURIComponent(uid)}`, "DELETE");
+          toast("已删除");
+          await loadAccounts();
+        } catch (error) { toast(describeError(error), true); }
+      });
     };
   });
   fillAccountSelects();

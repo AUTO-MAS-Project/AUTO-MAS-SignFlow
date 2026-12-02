@@ -77,16 +77,36 @@ def test_loopback_origin_passes() -> None:
     require_host_ui(_request(headers={"Origin": "http://127.0.0.1:5173"}))
 
 
-def test_packaged_client_null_origin_passes() -> None:
-    """打包版客户端用 file:// 加载界面，Origin 是字符串 "null"，不能挡掉。
+def test_null_origin_without_panel_identity_is_rejected() -> None:
+    """沙箱 iframe 的 Origin 也是 "null"：光凭它不能放行。
 
-    实测：Electron 生产包（`loadFile` 载入渲染进程）请求本机接口时
-    `Origin: null`，按主机名解析得到 None，老逻辑会判成「来源不受信任」
-    → 装出来的客户端里签到、保存全部 403。跨站页面发起的写请求要先过
-    预检，而宿主没有开 CORS，落不到这里。
+    任意网页都能用 `<iframe sandbox>` 把 Origin 变成 "null"，再以
+    `mode:'no-cors'` + `text/plain` 直接发 JSON（Starlette 的
+    `request.json()` 不看 Content-Type，不需要预检），于是跨站写就成立了。
     """
 
-    require_host_ui(_request(headers={"Origin": "null"}))
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(_request(headers={"Origin": "null"}))
+
+    assert error.value.status_code == 403
+
+
+def test_packaged_client_null_origin_passes_with_panel_identity() -> None:
+    """打包版客户端（file://）带齐面板身份时放行。
+
+    三头是自定义头，跨站页面要发就得先过预检，而宿主没有开 CORS，发不出来。
+    """
+
+    require_host_ui(
+        _request(
+            headers={
+                "Origin": "null",
+                "X-Plugin-Ui-Provider": "signflow",
+                "X-Plugin-Ui-Activation": "activation",
+                "X-Plugin-Ui-Page": "gamesign",
+            }
+        )
+    )
 
 
 def test_other_plugin_identity_is_rejected() -> None:

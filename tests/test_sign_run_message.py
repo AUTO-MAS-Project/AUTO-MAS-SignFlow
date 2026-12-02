@@ -117,8 +117,7 @@ def test_everything_already_signed_points_at_the_force_switch(monkeypatch):
     )
 
     assert result.message == (
-        "签到没有执行：1 个账号今日都已签到或已尝试过（失败也算一次），"
-        "要重跑请勾选「强制签到」"
+        "签到没有执行：1 个账号今日都已经跑过一遍，要再跑请勾选「强制签到」"
     )
 
 

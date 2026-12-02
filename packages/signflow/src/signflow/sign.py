@@ -114,6 +114,29 @@ def all_enabled_platforms_signed(
     return True
 
 
+def any_enabled_platform_completed(
+    results: list[dict[str, object]],
+    *,
+    account_uid: str,
+    enabled_platforms: list[str],
+) -> bool:
+    """判断某账号本轮是否至少有一个平台签到完成。
+
+    与 `all_enabled_platforms_signed` 同一套判据：只要某个启用过的平台留下了
+    完成结果，这一轮就不算白跑。
+    """
+
+    for platform in enabled_platforms:
+        if any(
+            result.get("account_uid") == account_uid
+            and result.get("platform") == platform
+            and is_sign_completed(result)
+            for result in results
+        ):
+            return True
+    return False
+
+
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
@@ -323,15 +346,21 @@ class SignFacade:
                     for platform in platforms
                 )
 
-            # 自动签到每天只尝试一次。失败也要记住当天的尝试，避免后续 MAS 任务反复请求；
-            # 手动签到使用 force=True，仍只在所有已配置平台完成后更新日期。
+            # 记日期的唯一意义是「今天不用再跑了」，所以只有真签成了才记。
+            # 全平台失败也记的话，用户换掉失效凭据之后当天就再也签不了到——
+            # 除非他知道要勾「强制签到」，而这正是「填了凭据却签不了到」的来源。
             all_platforms_signed = all_enabled_platforms_signed(
                 results,
                 account_uid=account_uid,
                 enabled_platforms=enabled_platforms,
             )
+            completed_any = any_enabled_platform_completed(
+                results,
+                account_uid=account_uid,
+                enabled_platforms=enabled_platforms,
+            )
             should_mark_signed = bool(enabled_platforms) and (
-                not force or all_platforms_signed
+                all_platforms_signed if force else completed_any
             )
             if should_mark_signed:
                 try:
@@ -340,13 +369,16 @@ class SignFacade:
                     await community.mark_signed(account_uid)
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
-                if not force and not all_platforms_signed:
-                    # 全平台失败也记成「今天试过了」，否则定时任务会在同一天里
-                    # 反复重试；用户想立刻补救可以勾「强制签到」重跑。
+                if not all_platforms_signed:
                     logger.warning(
-                        f"[{account_name}] 今日已记为尝试过，但所有平台都没签成功："
-                        "可在页面上勾选「强制签到」重试"
+                        f"[{account_name}] 部分平台没签成功，今日已记为签到："
+                        "要重跑没成功的平台请勾选「强制签到」"
                     )
+            elif enabled_platforms:
+                logger.warning(
+                    f"[{account_name}] 所有平台都没签成功，未记为今日已签，"
+                    "凭据修好后可以直接重试"
+                )
 
         if not results:
             logger.info(

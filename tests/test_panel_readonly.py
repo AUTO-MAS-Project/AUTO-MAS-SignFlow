@@ -87,6 +87,15 @@ def test_saved_credentials_can_be_cleared():
     assert 'tokens[field] = ""' in source
 
 
+def test_dangerous_actions_do_not_use_window_confirm():
+    """沙箱 iframe 里 window.confirm 恒返回 false，用它等于按钮点了没反应。"""
+
+    source = _script()
+
+    assert "confirm(" not in source
+    assert "armConfirm" in source
+
+
 def test_read_only_hint_is_rendered_in_the_page():
     """页面里要有放提示的容器，否则用户看不到「去哪里填」。"""
 

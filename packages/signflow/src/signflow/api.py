@@ -60,13 +60,6 @@ def require_host_ui(request: Request) -> None:
     if client is None or client.host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="此接口只允许本机调用")
 
-    # 打包版客户端用 file:// 加载界面，跨源请求带的 Origin 是字符串 "null"，
-    # 解析不出主机名。这种请求只可能来自本机装出来的客户端；浏览器里其它
-    # 站点发起的跨源写请求会先撞上预检（宿主没有开 CORS），到不了这里。
-    origin = request.headers.get("origin", "")
-    if origin and origin != "null" and urlsplit(origin).hostname not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="请求来源不受信任")
-
     provider = request.headers.get("x-plugin-ui-provider", "")
     activation = request.headers.get("x-plugin-ui-activation", "")
     page = request.headers.get("x-plugin-ui-page", "")
@@ -74,6 +67,20 @@ def require_host_ui(request: Request) -> None:
         raise HTTPException(status_code=403, detail="面板身份与插件不符")
     if not provider and (activation or page):
         raise HTTPException(status_code=403, detail="缺少面板身份")
+
+    # 三种来源分开看：
+    # - 不带 Origin：宿主页面同源请求、本机脚本、curl 之类，按本机处理。
+    # - Origin 是本机主机：宿主前端（含 Vite 代理）发来的，放行。
+    # - Origin 是字符串 "null"：打包版客户端用 file:// 载入界面，浏览器给跨源
+    #   请求填的就是这个值；但沙箱 iframe 里的页面同样是 "null"，光看它分不出
+    #   是谁。所以要求这种请求带齐面板身份三头——三头是自定义头，跨站页面要
+    #   发就得先过预检，而宿主没有开 CORS，发不出来。
+    origin = request.headers.get("origin", "")
+    if origin == "null":
+        if not (provider and activation and page):
+            raise HTTPException(status_code=403, detail="请求来源不受信任")
+    elif origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="请求来源不受信任")
 
 
 # 读写接口都挂来源校验：只读接口虽然不改数据，但会带出便笺、抽卡记录和
@@ -694,8 +701,8 @@ def _empty_sign_message(force: bool = False) -> str:
             "凭据可能已失效，请重新获取后再试"
         )
     return (
-        f"签到没有执行：{len(configured)} 个账号今日都已签到或已尝试过（失败也算一次），"
-        "要重跑请勾选「强制签到」"
+        f"签到没有执行：{len(configured)} 个账号今日都已经跑过一遍，"
+        "要再跑请勾选「强制签到」"
     )
 
 
