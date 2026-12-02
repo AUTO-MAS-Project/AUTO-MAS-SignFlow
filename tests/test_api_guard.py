@@ -118,6 +118,7 @@ def test_all_routes_carry_the_guard() -> None:
     }
 
     assert guarded == {
+        "/api/plugin/signflow/metadata",
         "/api/plugin/signflow/notes/query",
         "/api/plugin/signflow/gacha/games",
         "/api/plugin/signflow/gacha/query",

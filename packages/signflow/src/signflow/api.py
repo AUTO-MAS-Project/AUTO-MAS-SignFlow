@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+from inspect import isawaitable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -186,6 +187,22 @@ class GachaGamesOut(OutBase):
     games: list[str] = Field(default_factory=list)
 
 
+class CredentialMetadata(BaseModel):
+    """一张凭据卡片的最小描述，不读取凭据原文。"""
+
+    platformId: str
+    field: str
+    labelKey: str
+    actions: list[str] = Field(default_factory=list)
+
+
+class MetadataOut(OutBase):
+    """面板启动时读取的平台与服务能力清单。"""
+
+    credentials: list[CredentialMetadata] = Field(default_factory=list)
+    features: dict[str, str] = Field(default_factory=dict)
+
+
 def _service(name: str, reason: str):
     """按服务名取附属插件的能力，缺失时同时给出可直接展示的原因。
 
@@ -203,6 +220,69 @@ def _gacha_service(name: str):
     """按服务名取抽卡插件的能力。"""
 
     return _service(name, "抽卡记录插件未启用")
+
+
+async def _token_actions() -> dict[str, tuple[str, ...]]:
+    """读取 Token 插件登记的动作表；旧插件没有该服务时返回空表。
+
+    动作表只描述当前能做什么，不打开登录会话、不访问上游、不读凭据原文。
+    缺少描述时页面只显示能确认支持的操作，既有接口仍可继续调用。
+    """
+
+    service = Plugin.services.get("signflow.token.capabilities")
+    if service is None:
+        return {}
+    try:
+        actions = service()
+        if isawaitable(actions):
+            actions = await actions
+    except Exception:
+        logger.opt(exception=True).warning("Token 能力清单读取失败")
+        return {}
+    if not isinstance(actions, dict):
+        return {}
+    normalized: dict[str, tuple[str, ...]] = {}
+    for field, values in actions.items():
+        if isinstance(values, (list, tuple, set)):
+            normalized[str(field)] = tuple(str(value) for value in values)
+    return normalized
+
+
+@router.get(
+    "/metadata",
+    summary="读取面板能力清单",
+    response_model=MetadataOut,
+    dependencies=_readable,
+)
+async def get_metadata() -> MetadataOut:
+    """返回稳定平台 ID、凭据字段与当前可用服务，不访问上游或凭据。"""
+
+    from .providers import PROVIDERS
+
+    actions = await _token_actions()
+    credentials = [
+        CredentialMetadata(
+            platformId=provider.platform_id,
+            field=provider.token_field,
+            labelKey=provider.label_key,
+            actions=list(actions.get(provider.token_field, ())),
+        )
+        for provider in PROVIDERS
+    ]
+    features = {
+        "notes": "ready"
+        if Plugin.services.get("signflow.notes") is not None
+        else "unavailable",
+        "gacha": "ready"
+        if Plugin.services.get("signflow.gacha") is not None
+        else "unavailable",
+        "token": "ready"
+        if Plugin.services.get("signflow.token") is not None
+        else "unavailable",
+    }
+    return MetadataOut(
+        message="能力清单已加载", credentials=credentials, features=features
+    )
 
 
 @router.get(

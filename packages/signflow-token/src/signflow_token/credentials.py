@@ -81,6 +81,14 @@ def _wanted(account_ids: Iterable[str] | None) -> set[str] | None:
     return selected or None
 
 
+TOKEN_ACTIONS: dict[str, tuple[str, ...]] = {
+    "SklandToken": ("refresh",),
+    "MiyousheToken": ("refresh",),
+    "TaygedoToken": ("refresh",),
+    "KuroToken": ("smsLogin",),
+}
+
+
 def _item(platform: str, field: str, raw: str) -> dict[str, object]:
     """生成单个平台的凭据状态条目。"""
 

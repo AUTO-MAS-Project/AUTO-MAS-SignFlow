@@ -150,3 +150,61 @@ def test_scheduler_queues_behind_a_manual_run_instead_of_skipping_today(
 
     asyncio.run(scenario())
     assert calls == [True]
+
+
+def test_scheduler_runs_once_on_startup_when_enabled() -> None:
+    """启动触发只在启用且 RunOnStartup 打开时跑一次，停用后取消。"""
+
+    calls: list[bool] = []
+
+    class _StartupPlugin:
+        def sign_settings(self):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(
+                enabled=True, time="08:00", notify=False, run_on_startup=True
+            )
+
+        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+            calls.append(wait)
+            return []
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_StartupPlugin())
+        scheduler.start()
+        startup = scheduler._startup
+        assert isinstance(startup, asyncio.Task)
+        assert startup.get_name() == "signflow-startup-sign"
+        await asyncio.sleep(0.05)
+        assert startup.done()
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert calls == [True]
+
+
+def test_scheduler_does_not_start_when_disabled_even_if_run_on_startup() -> None:
+    """关闭自动签到后，旧宿主的启动开关不能把签到重新拉起来。"""
+
+    calls: list[bool] = []
+
+    class _DisabledPlugin:
+        def sign_settings(self):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(
+                enabled=False, time="08:00", notify=False, run_on_startup=True
+            )
+
+        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+            calls.append(wait)
+            return []
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_DisabledPlugin())
+        scheduler.start()
+        assert scheduler._startup is None
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert calls == []

@@ -3,14 +3,16 @@
   "pages": {
     "settings": {
       "web": {
-        "entry": "index.html",
-        "panelApi": 1
+        "entry": "panel.js",
+        "panelApi": 2,
+        "styles": ["panel.css"]
       }
     }
   },
   "bindings": [
     {
-      "surface": "settings"
+      "surface": "settings",
+      "page": "settings"
     },
     {
       "surface": "tools",

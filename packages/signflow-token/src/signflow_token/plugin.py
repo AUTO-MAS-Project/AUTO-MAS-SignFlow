@@ -28,7 +28,7 @@ from collections.abc import Iterable
 from auto_mas_core import ExtensionPlugin
 
 from .config import TokenConfig
-from .credentials import TokenFacade
+from .credentials import TOKEN_ACTIONS, TokenFacade
 from .login import LoginFacade
 
 
@@ -49,6 +49,7 @@ class Plugin(ExtensionPlugin):
         "signflow.token.login": "open_login",
         "signflow.token.login.send": "send_login_code",
         "signflow.token.login.submit": "submit_login_code",
+        "signflow.token.capabilities": "capabilities",
     }
 
     def __init__(self, config=None, record=None) -> None:
@@ -61,6 +62,11 @@ class Plugin(ExtensionPlugin):
         """停用插件时收掉在途短信登录，别让定时器打到已停用的实例上。"""
 
         self._login.close()
+
+    def capabilities(self) -> dict[str, tuple[str, ...]]:
+        """返回凭据字段到实际动作的对照，供核心面板生成能力清单。"""
+
+        return dict(TOKEN_ACTIONS)
 
     async def credential_status(
         self, account_ids: Iterable[str] | None = None
