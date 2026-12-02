@@ -15,6 +15,7 @@
   var host = globalThis.__AUTO_MAS_HOST__ || {};
   var Vue = host.vue || {};
   var antd = host.antd || {};
+  var dayjs = host.dayjs;
 
   if (typeof Vue.h !== "function" || typeof Vue.defineComponent !== "function") {
     // 宿主运行时缺失时不留白屏：导出一个空组件，宿主会走内置表单兜底。
@@ -45,7 +46,10 @@
     Checkbox: antd.Checkbox || "input",
     Empty: antd.Empty || "div",
     Spin: antd.Spin || "div",
-    Divider: antd.Divider || "hr"
+    Divider: antd.Divider || "hr",
+    TimePicker: antd.TimePicker || null,
+    DatePicker: antd.DatePicker || null,
+    Segmented: antd.Segmented || null
   };
 
   /**
@@ -119,12 +123,19 @@
       var drafts = ref({});
       var renameDrafts = ref({});
       var values = ref({});
+      // 宿主的原始值：判断「改了什么」和「改回来了」都以它为基准。
+      var baseline = ref({});
       var dirty = ref({});
       var force = ref(false);
       var login = ref(null);
 
       var writable = computed(function () {
         return panel.locked.value !== true;
+      });
+      // 工具页（locked）只是改不了配置，签到、刷新凭据、短信登录都是 POST 动作，
+      // 宿主放行，这里也不该跟着变灰。
+      var canAct = computed(function () {
+        return panel.busy.value !== true;
       });
       var groups = computed(function () {
         return panel.groups.value || [];
@@ -174,13 +185,46 @@
       }
 
       function snapshotConfig() {
-        values.value = copyValues(panel.values.value || {});
+        baseline.value = copyValues(panel.values.value || {});
+        values.value = copyValues(baseline.value);
         dirty.value = {};
       }
 
       function fieldValue(group, field) {
         var bucket = values.value[group];
         return bucket ? bucket[field] : undefined;
+      }
+
+      function splitKey(key) {
+        var index = key.indexOf(".");
+        return [key.slice(0, index), key.slice(index + 1)];
+      }
+
+      /** 配置里没填就是 null 或空串，比较改动时按同一个口径归一。 */
+      function sameValue(left, right) {
+        if (Object.is(left, right)) return true;
+        var leftEmpty = left === undefined || left === null || left === "";
+        var rightEmpty = right === undefined || right === null || right === "";
+        return leftEmpty && rightEmpty;
+      }
+
+      function baselineValue(group, field) {
+        var bucket = baseline.value[group];
+        return bucket ? bucket[field] : undefined;
+      }
+
+      /** 改了又改回原值的不算改动，否则保存按钮会一直亮着，还会把原值重提交一次。 */
+      function markDirty(key, group, field) {
+        var next = {};
+        Object.keys(dirty.value).forEach(function (name) {
+          next[name] = true;
+        });
+        if (sameValue(fieldValue(group, field), baselineValue(group, field))) {
+          delete next[key];
+        } else {
+          next[key] = true;
+        }
+        dirty.value = next;
       }
 
       function setFieldValue(group, field, value) {
@@ -194,11 +238,31 @@
         nextValues[group] = nextBucket;
         values.value = nextValues;
 
+        markDirty(group + "." + field, group, field);
+      }
+
+      /**
+       * 宿主那份配置变了（切语言、切激活、动作执行后都会让 configRevision 加一）。
+       * 基线跟着换，但用户没保存的草稿要留着：宿主的草稿编辑器本来就是刻意保留
+       * 未提交改动的，这里一丢，输入框会跳回旧值、保存按钮也永远点不亮。
+       */
+      function refreshFromHost() {
+        var next = copyValues(panel.values.value || {});
+        var merged = copyValues(next);
         var nextDirty = {};
         Object.keys(dirty.value).forEach(function (key) {
-          nextDirty[key] = dirty.value[key];
+          var pair = splitKey(key);
+          var group = pair[0];
+          var field = pair[1];
+          var current = fieldValue(group, field);
+          var clean = next[group] ? next[group][field] : undefined;
+          if (current === undefined || sameValue(current, clean)) return;
+          merged[group] = merged[group] || {};
+          merged[group][field] = current;
+          nextDirty[key] = true;
         });
-        nextDirty[group + "." + field] = true;
+        baseline.value = next;
+        values.value = merged;
         dirty.value = nextDirty;
       }
 
@@ -319,10 +383,12 @@
         if (!writable.value) return;
         var changes = [];
         Object.keys(dirty.value).forEach(function (key) {
-          var parts = key.split(".");
-          var field = parts.pop();
-          var group = parts.join(".");
-          changes.push({ group: group, field: field, value: fieldValue(group, field) });
+          var pair = splitKey(key);
+          changes.push({
+            group: pair[0],
+            field: pair[1],
+            value: fieldValue(pair[0], pair[1])
+          });
         });
         if (!changes.length) {
           panel.notify("info", t("panel.notice.clean"));
@@ -333,7 +399,15 @@
           function (result) {
             if (result && result.ok) {
               panel.notify("success", t("panel.notice.saved"));
-              snapshotConfig();
+              // 按刚提交的值更新基线，而不是等宿主回读：回读是异步的，这中间
+              // 重建一遍 values 会把界面瞬间闪回旧值。
+              var nextBaseline = copyValues(baseline.value);
+              changes.forEach(function (change) {
+                nextBaseline[change.group] = nextBaseline[change.group] || {};
+                nextBaseline[change.group][change.field] = change.value;
+              });
+              baseline.value = nextBaseline;
+              dirty.value = {};
             } else {
               panel.notify("error", (result && result.message) || t("panel.notice.saveFailed"));
             }
@@ -489,6 +563,7 @@
           field: spec.field,
           phone: "",
           sessionId: "",
+          sessionPhone: "",
           stage: "phone",
           code: "",
           message: "",
@@ -521,13 +596,16 @@
           return;
         }
         updateLogin({ message: t("panel.login.sending") });
-        var opened = current.sessionId
+        // 换了手机号就得重开会话，否则验证码会发到上一个号码上。
+        var reuse = current.sessionId && current.sessionPhone === phone;
+        var opened = reuse
           ? Promise.resolve({ sessionId: current.sessionId })
           : request("POST", "/token/login/open", { accountUid: current.uid, phone: phone });
         opened
           .then(function (data) {
             var sessionId = asText(data.sessionId);
-            updateLogin({ sessionId: sessionId, stage: "code" });
+            if (!sessionId) throw new Error(t("panel.login.openFailed"));
+            updateLogin({ sessionId: sessionId, sessionPhone: phone, stage: "code" });
             return request("POST", "/token/login/send", {
               sessionId: sessionId,
               automatic: true
@@ -535,6 +613,16 @@
           })
           .then(
             function (data) {
+              // 自动发码失败时宿主回 sent=false，要退回手机号步骤让用户重试。
+              if (data && data.sent === false) {
+                updateLogin({
+                  sessionId: "",
+                  sessionPhone: "",
+                  stage: "phone",
+                  message: asText(data.message) || t("panel.login.sentFailed")
+                });
+                return;
+              }
               updateLogin({ message: asText(data.message) || t("panel.login.sent") });
             },
             function (reason) {
@@ -548,6 +636,11 @@
         var current = login.value;
         if (!current) return;
         var code = asText(current.code).trim();
+        if (!asText(current.sessionId)) {
+          panel.notify("warning", t("panel.login.sessionExpired"));
+          updateLogin({ stage: "phone", sessionId: "", sessionPhone: "" });
+          return;
+        }
         if (code.length !== 6) {
           panel.notify("warning", t("panel.login.codeInvalid"));
           return;
@@ -569,22 +662,141 @@
         );
       }
 
+      function pad2(text) {
+        return text.length < 2 ? "0" + text : text;
+      }
+
+      /** 把 6:30 这种手打的时刻补成 06:30：后端按 HH:MM 校验，不补存不进去。 */
+      function normalizeClock(value) {
+        var match = /^(\d{1,2}):(\d{1,2})$/.exec(asText(value).trim());
+        if (!match) return value;
+        var hours = parseInt(match[1], 10);
+        var minutes = parseInt(match[2], 10);
+        if (hours > 23 || minutes > 59) return value;
+        return pad2(String(hours)) + ":" + pad2(String(minutes));
+      }
+
+      function numberValue(value) {
+        if (value === undefined || value === null || value === "") return null;
+        var parsed = typeof value === "number" ? value : Number(value);
+        return isNaN(parsed) ? null : parsed;
+      }
+
+      /** 选项文案优先用宿主给的 label，其次按 <分组>.<字段>.option.<值> 取词表。 */
+      function optionLabel(group, field, option) {
+        if (option.label) return asText(option.label);
+        var key = group + "." + field + ".option." + asText(option.value);
+        var message = panel.t(key);
+        return message === key ? asText(option.value) : message;
+      }
+
+      /** 字符串时刻转成 dayjs 才能喂给 Picker；缺 dayjs 或解析不了时返回 null。 */
+      function toDayjs(value) {
+        var pieces = asText(value).split(":");
+        if (typeof dayjs !== "function" || pieces.length < 2) return null;
+        var hours = parseInt(pieces[0], 10);
+        var minutes = parseInt(pieces[1], 10);
+        var seconds = pieces.length > 2 ? parseInt(pieces[2], 10) : 0;
+        if (isNaN(hours) || isNaN(minutes) || isNaN(seconds)) return null;
+        // 宿主没给 dayjs（或给了个不完整的壳）时退回文本框，不能在这里炸渲染
+        var base = dayjs();
+        if (!base || typeof base.hour !== "function") return null;
+        return base.hour(hours).minute(minutes).second(seconds).millisecond(0);
+      }
+
+      /** 文本日期转 DatePicker 的值；空值或宿主缺 dayjs 时返回 null（显示占位）。 */
+      function toDateValue(value) {
+        var text = asText(value);
+        if (!text || typeof dayjs !== "function") return null;
+        var parsed = dayjs(text);
+        if (!parsed || typeof parsed.format !== "function") return null;
+        if (typeof parsed.isValid === "function" && !parsed.isValid()) return null;
+        return parsed;
+      }
+
+      function renderPathField(group, field, hint, value, disabled) {
+        var input = hc(UI.Input, {
+          value: asText(value),
+          disabled: disabled,
+          "onUpdate:value": function (next) {
+            setFieldValue(group, field, next);
+          }
+        });
+        if (disabled || typeof panel.pickPath !== "function") return input;
+        return h("div", { class: "sf-field__row" }, [
+          input,
+          hc(
+            UI.Button,
+            {
+              size: "small",
+              onClick: function () {
+                panel
+                  .pickPath({
+                    mode: hint.path_kind === "directory" ? "folder" : "file",
+                    defaultPath: asText(value) || undefined,
+                    filters: hint.path_extensions
+                      ? [{ name: t("panel.field.pathFilter"), extensions: hint.path_extensions }]
+                      : undefined
+                  })
+                  .then(
+                    function (picked) {
+                      if (!picked || picked.cancelled || !picked.path) return;
+                      setFieldValue(group, field, picked.path);
+                    },
+                    function (reason) {
+                      panel.notify("error", failure(reason));
+                    }
+                  );
+              }
+            },
+            function () {
+              return t("panel.action.pickPath");
+            }
+          )
+        ]);
+      }
+
       /**
-       * 通用字段渲染：宿主 ComponentHint 的 component/format 决定控件，
-       * 触发器字段（有 state）交给 panel.runAction，不走 saveConfig。
+       * 通用字段渲染：宿主 ComponentHint 的 component 决定控件，触发器字段
+       * （component 为 button）交给 panel.runAction，不走 saveConfig。
        */
       function renderField(group, hint) {
         var field = asText(hint.field);
         if (!field || hint.masked) return null;
-        var label = configLabel(group + "." + field + ".label", field);
+        var key = group + "." + field;
+        var label = configLabel(key + ".label", field);
         var disabled = panel.locked.value === true || hint.editable === false;
         var value = fieldValue(group, field);
+        var component = asText(hint.component);
         var control = null;
 
-        if (hint.secret) {
-          var secretValue = value === MASKED ? "" : asText(value);
+        if (component === "button") {
+          control = hc(
+            UI.Button,
+            {
+              size: "small",
+              disabled: disabled || hint.state === "busy",
+              loading: hint.state === "busy",
+              onClick: function () {
+                panel.runAction(group, field).then(
+                  function (outcome) {
+                    if (outcome === "error") {
+                      panel.notify("error", t("panel.notice.actionFailed"));
+                    }
+                  },
+                  function (reason) {
+                    panel.notify("error", failure(reason));
+                  }
+                );
+              }
+            },
+            function () {
+              return configLabel(key + ".action", field);
+            }
+          );
+        } else if (hint.secret) {
           control = hc(UI.Input, {
-            value: secretValue,
+            value: value === MASKED ? "" : asText(value),
             type: "password",
             autocomplete: "new-password",
             disabled: disabled,
@@ -593,7 +805,7 @@
               setFieldValue(group, field, next);
             }
           });
-        } else if (hint.component === "switch") {
+        } else if (component === "switch") {
           control = hc(UI.Switch, {
             checked: value === true,
             disabled: disabled,
@@ -601,31 +813,78 @@
               setFieldValue(group, field, next === true);
             }
           });
-        } else if (hint.component === "number") {
+        } else if (component === "number") {
           control = hc(UI.InputNumber, {
-            value: typeof value === "number" ? value : Number(value),
+            value: numberValue(value),
             min: hint.min === undefined ? undefined : hint.min,
             max: hint.max === undefined ? undefined : hint.max,
+            precision: hint.precision,
             step: hint.step,
             disabled: disabled,
             "onUpdate:value": function (next) {
-              setFieldValue(group, field, next);
+              // 清空时 InputNumber 给 null：传 null 让用户真的清空，不要落成 0。
+              setFieldValue(group, field, next === undefined ? null : next);
             }
           });
-        } else if (hint.component === "select" && Array.isArray(hint.options)) {
+        } else if (component === "select" || component === "ref-select") {
           control = hc(UI.Select, {
             value: value,
             disabled: disabled,
-            options: hint.options.map(function (option) {
-              return {
-                value: option.value,
-                label: option.labelKey ? panel.t(option.labelKey) : asText(option.value)
-              };
+            placeholder: t("panel.field.selectPlaceholder"),
+            options: (hint.options || []).map(function (option) {
+              return { value: option.value, label: optionLabel(group, field, option) };
             }),
             "onUpdate:value": function (next) {
               setFieldValue(group, field, next);
             }
           });
+        } else if (component === "segmented" && UI.Segmented) {
+          control = hc(UI.Segmented, {
+            value: value,
+            disabled: disabled,
+            options: (hint.options || []).map(function (option) {
+              return { value: option.value, label: optionLabel(group, field, option) };
+            }),
+            "onUpdate:value": function (next) {
+              setFieldValue(group, field, next);
+            }
+          });
+        } else if (component === "time" && UI.TimePicker && toDayjs(value)) {
+          control = hc(UI.TimePicker, {
+            value: toDayjs(value),
+            format: hint.format === "hms" ? "HH:mm:ss" : "HH:mm",
+            disabled: disabled,
+            "onUpdate:value": function (next) {
+              setFieldValue(group, field, next ? next.format("HH:mm:ss") : null);
+            }
+          });
+        } else if (component === "date" || component === "datetime") {
+          var dateValue = toDateValue(value);
+          if (!UI.DatePicker || (!dateValue && asText(value))) {
+            // 没有 DatePicker 或日期解析不了，退回文本框让用户照原样改
+            control = hc(UI.Input, {
+              value: asText(value),
+              disabled: disabled,
+              "onUpdate:value": function (next) {
+                setFieldValue(group, field, next);
+              }
+            });
+          } else {
+            control = hc(UI.DatePicker, {
+              value: dateValue,
+              showTime: component === "datetime",
+              disabled: disabled,
+              "onUpdate:value": function (next) {
+                setFieldValue(
+                  group,
+                  field,
+                  next ? next.format(component === "datetime" ? "YYYY-MM-DDTHH:mm:ss" : "YYYY-MM-DD") : null
+                );
+              }
+            });
+          }
+        } else if (component === "path") {
+          control = renderPathField(group, field, hint, value, disabled);
         } else {
           control = hc(UI.Input, {
             value: asText(value),
@@ -633,23 +892,28 @@
             "onUpdate:value": function (next) {
               setFieldValue(group, field, next);
             },
+            // 失焦只做格式纠正，不重新标脏：只聚焦再离开不该让保存按钮亮起来。
             onBlur: function () {
-              setFieldValue(group, field, asText(fieldValue(group, field)));
+              var current = fieldValue(group, field);
+              var normalized = normalizeClock(current);
+              if (normalized !== current) setFieldValue(group, field, normalized);
             }
           });
         }
 
-        return h("div", { class: "sf-field", key: group + "-" + field }, [
+        return h("div", { class: "sf-field", key: key }, [
           h("label", { class: "sf-field__label" }, label),
           control,
           hint.description ? h("div", { class: "sf-field__hint" }, asText(hint.description)) : null,
-          panel.fieldErrors.value && panel.fieldErrors.value[group + "." + field]
-            ? h("div", { class: "sf-field__error" }, asText(panel.fieldErrors.value[group + "." + field]))
+          panel.fieldErrors.value && panel.fieldErrors.value[key]
+            ? h("div", { class: "sf-field__error" }, asText(panel.fieldErrors.value[key]))
             : null
         ]);
       }
 
       function renderConfigCard() {
+        // 工具页宿主给的是 locked:true + 空 groups，别渲染一张「暂无配置项」的空卡
+        if (panel.locked.value === true && !groups.value.length) return null;
         var children = [];
         groups.value.forEach(function (group) {
           var hints = (group.hints || []).filter(function (hint) {
@@ -807,7 +1071,9 @@
         var actions = spec.actions || [];
         var configured = item && item.configured;
         var draft = draftOf(account.uid, spec.field);
+        // 填凭据属于改配置（要写回去），刷新与短信登录是 POST 动作，只读面也能用。
         var disabled = !writable.value;
+        var acting = !canAct.value;
 
         var controls = [
           h(
@@ -833,7 +1099,7 @@
               UI.Button,
               {
                 size: "small",
-                disabled: disabled || !configured || busy.value === "refresh",
+                disabled: acting || !configured || busy.value === "refresh",
                 onClick: function () {
                   refreshCredential(account, spec);
                 }
@@ -850,7 +1116,7 @@
               UI.Button,
               {
                 size: "small",
-                disabled: disabled,
+                disabled: acting,
                 onClick: function () {
                   openLogin(account, spec);
                 }
@@ -953,29 +1219,73 @@
         );
       }
 
-      function statusColor(status) {
-        if (status === "成功") return "green";
-        if (status === "已签到") return "blue";
-        return "red";
+      // 后端状态是中文串（成功/已签到/跳过/风控），这里映射成颜色 + 词表 id。
+      var SIGN_STATES = {
+        "成功": { id: "ok", color: "green" },
+        "已签到": { id: "already", color: "blue" },
+        "跳过": { id: "skipped", color: "default" },
+        "风控": { id: "risked", color: "orange" }
+      };
+
+      function signState(status) {
+        return SIGN_STATES[asText(status)] || { id: "unknown", color: "default" };
+      }
+
+      /** 有译文用译文，没译文（含未知状态）回落后端原文。 */
+      function statusText(status) {
+        var state = signState(status);
+        var raw = asText(status);
+        if (state.id === "unknown") return raw || t("panel.state.sign.unknown");
+        var key = "panel.state.sign." + state.id;
+        var message = panel.t(key);
+        return message === key ? raw || key : message;
+      }
+
+      function renderSignResult(item, index) {
+        var state = signState(item.status);
+        var details = Array.isArray(item.details) ? item.details : [];
+        var reward = asText(item.reward);
+        var note = asText(item.reason) || (reward ? t("panel.sign.reward", { reward: reward }) : "");
+        var game = asText(item.game) || asText(item.platform);
+        return h("div", { class: "sf-result", key: index }, [
+          h("div", { class: "sf-result__head" }, [
+            h("span", { class: "sf-result__account" }, asText(item.account)),
+            game ? h("span", { class: "sf-result__game" }, game) : null,
+            hc(UI.Tag, { color: state.color }, function () {
+              return statusText(item.status);
+            }),
+            note ? h("span", { class: "sf-result__message" }, note) : null
+          ]),
+          details.length
+            ? h(
+                "div",
+                { class: "sf-result__details" },
+                details.map(function (detail, detailIndex) {
+                  var detailReward = asText(detail.reward);
+                  var detailNote =
+                    asText(detail.reason) || (detailReward ? t("panel.sign.reward", { reward: detailReward }) : "");
+                  return h("div", { class: "sf-result__detail", key: detailIndex }, [
+                    h("span", { class: "sf-result__detail-kind" }, asText(detail.kind)),
+                    hc(UI.Tag, { color: signState(detail.status).color }, function () {
+                      return statusText(detail.status);
+                    }),
+                    detailNote ? h("span", { class: "sf-result__message" }, detailNote) : null
+                  ]);
+                })
+              )
+            : null
+        ]);
       }
 
       function renderSignCard() {
-        var rows = results.value.map(function (item, index) {
-          return h("div", { class: "sf-result", key: index }, [
-            h("span", { class: "sf-result__account" }, asText(item.account)),
-            hc(UI.Tag, { color: statusColor(item.status) }, function () {
-              return asText(item.status);
-            }),
-            h("span", { class: "sf-result__message" }, asText(item.message))
-          ]);
-        });
+        var rows = results.value.map(renderSignResult);
 
         return hc(
           UI.Card,
           {
             class: "sf-card",
             title: t("panel.section.sign"),
-            extra: writable.value
+            extra: canAct.value
               ? hc(
                   UI.Space,
                   {},
@@ -993,6 +1303,7 @@
                       {
                         type: "primary",
                         size: "small",
+                        disabled: !canAct.value,
                         loading: busy.value === "sign",
                         onClick: runSign
                       },
@@ -1109,11 +1420,13 @@
         ]);
       }
 
+      // 宿主会在切语言/切激活/动作完成后推新配置：不能直接丢草稿，
+      // 只把「宿主确实变了、用户又没动」的字段同步过来。
       watch(panel.configRevision, function () {
-        snapshotConfig();
+        refreshFromHost();
       });
       watch(panel.values, function () {
-        if (!Object.keys(dirty.value).length) snapshotConfig();
+        refreshFromHost();
       });
 
       onMounted(function () {

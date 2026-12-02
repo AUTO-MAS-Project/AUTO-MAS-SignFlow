@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,49 @@ def test_panel_translation_keys_exist() -> None:
             key for key in keys if f"plugins.signflow.{key}" not in catalog
         )
         assert missing == [], f"{locale} 缺少面板文案：{missing}"
+
+
+def _node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    # Windows 上的安装包不一定把 node 写进 PATH（本机就是）
+    fallback = Path(r"C:\Program Files\nodejs\node.exe")
+    return str(fallback) if fallback.is_file() else None
+
+
+def test_script_is_valid_javascript() -> None:
+    node = _node()
+    if node is None:
+        pytest.skip("本机没有 node，跳过语法检查")
+
+    # 宿主用 <script src> 加载，语法错误只会在浏览器里炸成白屏
+    result = subprocess.run(
+        [node, "--check", str(UI / "settings.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_dynamic_panel_labels_are_complete() -> None:
+    script = _script()
+    # 状态文案是按后端中文串拼键取的，正则抓不到，这里单独钉住这五个
+    states = {"ok", "already", "skipped", "risked", "unknown"}
+    assert set(re.findall(r'id: "(?P<id>[a-z]+)", color:', script)) == states
+
+    for locale in LOCALES:
+        catalog = _catalog(locale)
+        for name in sorted(states):
+            assert f"plugins.signflow.panel.state.sign.{name}" in catalog, name
+
+
+def test_catalogs_share_the_same_keyset() -> None:
+    reference = set(_catalog(LOCALES[0]))
+    for locale in LOCALES[1:]:
+        catalog = _catalog(locale)
+        assert set(catalog) == reference, sorted(set(catalog) ^ reference)
 
 
 def test_feature_labels_cover_metadata_features() -> None:
