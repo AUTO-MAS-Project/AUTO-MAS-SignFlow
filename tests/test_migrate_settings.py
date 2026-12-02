@@ -24,7 +24,7 @@
 宿主 `ToolsConfig.GameSign` 的 `Enabled` / `NotifyEnabled` / `RunOnStartup` 全默认
 关闭，插件曾经把其中两个默认成开启：只搬账号不搬开关，原先关着自动签到的用户
 启用插件后会在 08:00 被自动签到并收到通知。这一组用例把「默认值一致」「只在用户
-没做过选择时迁移」「宿主自己的调度还在时不再起第二条循环」三件事钉死。
+没做过选择时迁移」「宿主的全局『今天已签』只补到本次迁进来的账号」三件事钉死。
 """
 
 from __future__ import annotations
@@ -178,12 +178,48 @@ def test_handover_marks_only_accounts_without_date(tmp_path: Path) -> None:
         ("empty", ""),
     )
     today = datetime.now(tz=UTC8).replace(hour=8, minute=0, second=0, microsecond=0)
+    host = HostSignSettings(exposed=True, last_sign_date=today)
 
-    assert mark_handover_signed(store, config=_host(LastSignDate=today)) == 1
+    assert mark_handover_signed(store, ["has", "empty"], host=host) == 1
 
     records = {record.uid: record for record in store.load()}
     assert records["has"].last_signed_on == "2026-11-30T08:00:00+08:00"
     assert records["empty"].signed_on() == today.strftime("%Y-%m-%d")
+
+
+def test_handover_ignores_accounts_created_after_migration(tmp_path: Path) -> None:
+    """宿主的全局标记只属于迁进来的账号；后来新建的账号不能被它标成今日已签。"""
+
+    store = _store(tmp_path)
+    _seed(store, ("migrated", ""), ("later", ""))
+    today = datetime.now(tz=UTC8)
+
+    assert (
+        mark_handover_signed(
+            store,
+            ["migrated"],
+            host=HostSignSettings(exposed=True, last_sign_date=today),
+        )
+        == 1
+    )
+
+    records = {record.uid: record for record in store.load()}
+    assert records["migrated"].signed_on() == today.strftime("%Y-%m-%d")
+    assert records["later"].last_signed_on == ""
+
+
+def test_handover_without_migrated_accounts_does_nothing(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    _seed(store, ("empty", ""))
+    today = datetime.now(tz=UTC8)
+
+    assert (
+        mark_handover_signed(
+            store, [], host=HostSignSettings(exposed=True, last_sign_date=today)
+        )
+        == 0
+    )
+    assert store.load()[0].last_signed_on == ""
 
 
 def test_handover_ignores_other_days(tmp_path: Path) -> None:
@@ -191,7 +227,12 @@ def test_handover_ignores_other_days(tmp_path: Path) -> None:
     _seed(store, ("empty", ""))
     yesterday = datetime.now(tz=UTC8) - timedelta(days=1)
 
-    assert mark_handover_signed(store, config=_host(LastSignDate=yesterday)) == 0
+    assert (
+        mark_handover_signed(
+            store, ["empty"], host=HostSignSettings(last_sign_date=yesterday)
+        )
+        == 0
+    )
     assert store.load()[0].last_signed_on == ""
 
 
@@ -199,7 +240,12 @@ def test_handover_without_host_date_writes_nothing(tmp_path: Path) -> None:
     store = _store(tmp_path)
     _seed(store, ("empty", ""))
 
-    assert mark_handover_signed(store, config=_host(Enabled=True)) == 0
+    assert (
+        mark_handover_signed(
+            store, ["empty"], host=HostSignSettings(exposed=True, enabled=True)
+        )
+        == 0
+    )
     assert not store.load()[0].last_signed_on
 
 
@@ -210,12 +256,12 @@ def test_concurrent_handover_marks_each_account_once(tmp_path: Path) -> None:
     _seed(store, *[(f"uid-{index}", "") for index in range(32)])
     today = datetime.now(tz=UTC8)
 
+    uids = [f"uid-{index}" for index in range(32)]
+    host = HostSignSettings(exposed=True, last_sign_date=today)
     counts: list[int] = []
     threads = [
         threading.Thread(
-            target=lambda: counts.append(
-                mark_handover_signed(store, config=_host(LastSignDate=today))
-            )
+            target=lambda: counts.append(mark_handover_signed(store, uids, host=host))
         )
         for _ in range(8)
     ]
@@ -260,10 +306,10 @@ def _plugin(tmp_path: Path, **sign: object):
     return plugin, config
 
 
-def test_on_enable_hands_over_switches_and_blocks_host_schedule(
+def test_on_enable_starts_loop_even_when_host_switch_is_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """宿主自己的签到还开着：开关照样接管，但插件不再起第二条循环。"""
+    """宿主旧开关还开着也照常起循环：两边都按账号日期去重，不会重复提交。"""
 
     plugin, config = _plugin(tmp_path)
     monkeypatch.setattr(
@@ -275,6 +321,7 @@ def test_on_enable_hands_over_switches_and_blocks_host_schedule(
 
     async def scenario() -> None:
         await plugin.on_enable()
+        assert isinstance(plugin._scheduler._handle, asyncio.Task)
         await plugin._scheduler.stop()
 
     asyncio.run(scenario())
@@ -282,8 +329,6 @@ def test_on_enable_hands_over_switches_and_blocks_host_schedule(
     assert config.commits == 1
     assert (config.Sign.Enabled, config.Sign.Notify) == (True, True)
     assert settings_marker(plugin._facade.store).exists()
-    assert plugin._scheduler.blocked_reason
-    assert plugin._scheduler._handle is None
 
 
 def test_on_enable_starts_loop_when_host_schedule_is_gone(
@@ -303,7 +348,6 @@ def test_on_enable_starts_loop_when_host_schedule_is_gone(
         assert handle.cancelled() or handle.done()
 
     asyncio.run(scenario())
-    assert plugin._scheduler.blocked_reason == ""
     assert config.commits == 0
 
 
@@ -312,7 +356,7 @@ def test_run_on_startup_signs_once_after_enable(
 ) -> None:
     """宿主 `RunOnStartup` 的语义：启用后立刻跑一轮，但只跑一轮。"""
 
-    plugin, _config = _plugin(tmp_path, RunOnStartup=True)
+    plugin, _config = _plugin(tmp_path, Enabled=True, RunOnStartup=True)
     calls: list[bool] = []
 
     async def fake_run(force: bool = False, *, wait: bool = False):
@@ -336,12 +380,12 @@ def test_run_on_startup_signs_once_after_enable(
     assert calls == [True]
 
 
-def test_blocked_schedule_does_not_run_on_startup(
+def test_run_on_startup_is_skipped_when_daily_sign_is_off(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """循环被挡下时，启用补签也不该偷偷跑。"""
+    """每日自动签到关着时，`RunOnStartup` 也不该偷偷签一轮。"""
 
-    plugin, _config = _plugin(tmp_path, RunOnStartup=True)
+    plugin, _config = _plugin(tmp_path, Enabled=False, RunOnStartup=True)
     calls: list[bool] = []
 
     async def fake_run(force: bool = False, *, wait: bool = False):
@@ -361,3 +405,38 @@ def test_blocked_schedule_does_not_run_on_startup(
 
     asyncio.run(scenario())
     assert calls == []
+
+
+def test_migration_folds_the_host_placeholder_date(tmp_path: Path) -> None:
+    """宿主把「从未签到」写成 2000-01-01；迁进来必须还原成「没有记录」。"""
+
+    import json
+
+    from signflow.migrate import migrate_host_accounts
+
+    store = _store(tmp_path)
+    (tmp_path / "GameSignAccounts.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "1001": {
+                        "GameSignAccount": {
+                            "Name": "旧账号",
+                            "LastSignDate": "2000-01-01T00:00:00+08:00",
+                        }
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    assert migrate_host_accounts(
+        store, config=SimpleNamespace(config_path=tmp_path)
+    ) == ["1001"]
+    assert store.load()[0].last_signed_on == ""
+    # 第二次启用不能再搬一遍
+    assert (
+        migrate_host_accounts(store, config=SimpleNamespace(config_path=tmp_path)) == []
+    )

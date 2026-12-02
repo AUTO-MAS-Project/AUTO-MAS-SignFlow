@@ -59,7 +59,10 @@ def test_reads_yaml_snapshot_without_decrypting_ciphertext(tmp_path: Path) -> No
     )
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 2
+    assert migrate_host_accounts(store, config=_config(config_dir)) == [
+        "uid-1",
+        "uid-2",
+    ]
 
     records = {record.uid: record for record in store.load()}
     assert set(records) == {"uid-1", "uid-2"}
@@ -80,10 +83,13 @@ def test_reads_legacy_json_and_skips_after_marker(tmp_path: Path) -> None:
     )
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 2
+    assert migrate_host_accounts(store, config=_config(config_dir)) == [
+        "uid-1",
+        "uid-2",
+    ]
     # 删空账号后再次启动不能复活旧账号
     store.save([])
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 0
+    assert migrate_host_accounts(store, config=_config(config_dir)) == []
 
 
 def test_missing_snapshot_writes_nothing(tmp_path: Path) -> None:
@@ -91,6 +97,6 @@ def test_missing_snapshot_writes_nothing(tmp_path: Path) -> None:
     config_dir.mkdir()
     store = AccountsStore(tmp_path / "accounts.json")
 
-    assert migrate_host_accounts(store, config=_config(config_dir)) == 0
+    assert migrate_host_accounts(store, config=_config(config_dir)) == []
     assert not store.path.exists()
     assert not migration_marker(store).exists()

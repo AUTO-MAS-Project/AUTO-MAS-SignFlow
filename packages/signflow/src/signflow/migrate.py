@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -58,6 +59,11 @@ LEGACY_ACCOUNT_FILES = ("game_sign_accounts.yaml", "GameSignAccounts.json")
 
 _UTC8 = timezone(timedelta(hours=8))
 
+# 宿主 `GameSignAccountFields.LastSignDate` 的默认值就是 2000-01-01，表示「从未
+# 签到」。它会被原样带进迁移结果，若不折成空串，面板会显示成 2000 年签过，
+# 「按日期去重」也会把这条假记录当成真实历史。
+_NEVER_SIGNED_BEFORE = datetime(2020, 1, 1, tzinfo=_UTC8)
+
 
 def migration_marker(store: AccountsStore) -> Path:
     """返回账号迁移标记文件路径，与账号文件同目录。"""
@@ -72,13 +78,22 @@ def settings_marker(store: AccountsStore) -> Path:
 
 
 def _isoformat(value: object) -> str:
-    """把宿主 `LastSignDate` 转成 ISO 字符串，转不了就留空。"""
+    """把宿主 `LastSignDate` 转成 ISO 字符串；转不了、或是占位日期就留空。"""
 
+    moment: datetime | None = None
     if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return ""
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        try:
+            moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return text
+    if moment is None:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=_UTC8)
+    return "" if moment < _NEVER_SIGNED_BEFORE else moment.isoformat()
 
 
 def _read_accounts(config: object) -> list[AccountRecord]:
@@ -165,16 +180,20 @@ def _records_from_payload(payload: Any) -> list[AccountRecord]:
     return records
 
 
-def migrate_host_accounts(store: AccountsStore, *, config: object | None = None) -> int:
-    """执行一次迁移，返回搬过来的账号数。
+def migrate_host_accounts(
+    store: AccountsStore, *, config: object | None = None
+) -> list[str]:
+    """执行一次迁移，返回搬过来的账号 uid 列表。
 
     已有账号文件或已有迁移标记时不动任何数据；宿主没有 `GameSign_Accounts`
-    时同样直接返回，避免在纯新装环境下写空文件。
+    时同样直接返回空列表，避免在纯新装环境下写空文件。返回 uid 而不是条数，
+    是因为调用方还要拿这份名单去补「宿主今天已签」——只补本次搬进来的账号，
+    用户之后新建的账号不能被宿主的全局标记带上。
     """
 
     marker = migration_marker(store)
     if marker.exists() or store.load():
-        return 0
+        return []
 
     if config is None:
         from auto_mas_core.host.core import Config
@@ -183,7 +202,7 @@ def migrate_host_accounts(store: AccountsStore, *, config: object | None = None)
 
     records = _read_accounts(config) or _read_legacy_file(config)
     if not records:
-        return 0
+        return []
 
     store.save(records)
     try:
@@ -194,7 +213,7 @@ def migrate_host_accounts(store: AccountsStore, *, config: object | None = None)
         # 标记写不进去只会让下次启动重复检查一次「账号文件是否为空」，
         # 而账号文件非空本身就是幂等条件，不值得让插件启用失败。
         pass
-    return len(records)
+    return [record.uid for record in records]
 
 
 @dataclass(frozen=True)
@@ -322,16 +341,26 @@ def mark_settings_migrated(store: AccountsStore) -> None:
         pass
 
 
-def mark_handover_signed(store: AccountsStore, *, config: object | None = None) -> int:
-    """把宿主「今天已签」的全局标记补到还没有日期的账号上。
+def mark_handover_signed(
+    store: AccountsStore,
+    uids: Iterable[str],
+    *,
+    host: HostSignSettings | None = None,
+) -> int:
+    """把宿主「今天已签」的全局标记补到本次刚迁进来的账号上。
 
     宿主旧版的 `GameSign.LastSignDate` 是全局的：今天跑过一次就不再跑。插件按
     账号记日期，接管当天若不补这一笔，刚迁进来的账号会在同一天被再签一遍。
-    只补 `last_signed_on` 为空的账号——那份是宿主为单个账号记下的真实日期，
-    比全局标记更可信。
+
+    `uids` 只该是本次 `migrate_host_accounts` 的返回值：那个全局标记对用户后来
+    在插件里新建、还从没签过的账号没有意义，补上去会让它当天被直接跳过。
+    `host` 可以让调用方把已经读好的宿主开关传进来，省一次配置访问。
     """
 
-    stamp = read_host_sign_settings(config).last_sign_date
+    targets = {str(uid) for uid in uids}
+    if not targets:
+        return 0
+    stamp = (host or read_host_sign_settings()).last_sign_date
     if stamp is None:
         return 0
     moment = stamp if stamp.tzinfo else stamp.replace(tzinfo=_UTC8)
@@ -341,4 +370,4 @@ def mark_handover_signed(store: AccountsStore, *, config: object | None = None) 
         return 0
     if moment.date() != datetime.now(tz=_UTC8).date():
         return 0
-    return store.mark_signed_on(moment, only_empty=True)
+    return store.mark_signed_on(moment, only_empty=True, uids=targets)

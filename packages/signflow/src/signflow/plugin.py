@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from auto_mas_core import ExtensionPlugin
 from auto_mas_core.host.utils import get_logger
@@ -35,6 +36,9 @@ from .config import SignFlowConfig
 from .reports import ReportStore
 from .schedule import SignScheduler
 from .sign import SignFacade
+
+if TYPE_CHECKING:
+    from .migrate import HostSignSettings
 
 logger = get_logger("游戏社区")
 
@@ -132,14 +136,19 @@ class Plugin(ExtensionPlugin):
         )
 
         await super().on_enable()
-        count = migrate_host_accounts(self._facade.store)
-        if count:
-            logger.info(f"已从宿主配置迁移 {count} 个社区账号")
+        migrated = migrate_host_accounts(self._facade.store)
+        if migrated:
+            logger.info(f"已从宿主配置迁移 {len(migrated)} 个社区账号")
         await self._migrate_sign_settings()
         host = read_host_sign_settings()
-        signed = mark_handover_signed(self._facade.store)
-        if signed:
-            logger.info(f"宿主今天已经签到过，{signed} 个新账号标记为今日已签")
+        try:
+            signed = mark_handover_signed(self._facade.store, migrated, host=host)
+        except OSError as error:
+            # 补日期失败只影响「接管当天可能多签一次」，不该挡住插件启用。
+            logger.warning(f"补记宿主今日已签失败：{error}")
+        else:
+            if signed:
+                logger.info(f"宿主今天已经签到过，{signed} 个新账号标记为今日已签")
         self._start_scheduler(host)
 
     async def _migrate_sign_settings(self) -> None:
@@ -166,11 +175,16 @@ class Plugin(ExtensionPlugin):
         if not plan:
             return
 
+        before = {name: getattr(settings, name) for name in plan}
         try:
             for name, value in plan.items():
                 setattr(settings, name, value)
             await self.config.commit()
         except Exception as error:  # noqa: BLE001 - 迁移失败不该挡住插件启用
+            # 内存里已经是宿主值、磁盘和标记都没写；不还原的话下次启用会看到
+            # 「current != defaults」而判成「用户已选择」，这组开关就永远不迁了。
+            for name, value in before.items():
+                setattr(settings, name, value)
             logger.warning(f"接管宿主签到开关失败，保留插件现有设置：{error}")
             return
 
@@ -180,24 +194,23 @@ class Plugin(ExtensionPlugin):
             + "、".join(f"{name}={value}" for name, value in plan.items())
         )
 
-    def _start_scheduler(self, host) -> None:
-        """决定每日循环由谁跑。
+    def _start_scheduler(self, host: HostSignSettings) -> None:
+        """起每日循环，需要时顺手补一轮「启用后立即签到」。
 
-        宿主版本还带着自己的游戏社区调度且它是开着的，插件就不能再起一条：
-        两条循环各签一次，用户会收到两份通知、上游接口也会被打两遍。这种情况
-        退到只读，把手动签到留给用户，并在日志里说清楚原因。
+        宿主没有自己的每日循环：它只在宿主启动（受 `RunOnStartup` 控制）和运行
+        MAS 任务时各触发一次社区签到，而且每次签到前都会按账号的
+        `last_signed_on` 跳过当天已签的账号。所以两边都开着最多是一轮空转，不会
+        重复提交。反过来，若因为「宿主旧开关还开着」就把插件的循环挡掉，没有
+        MAS 任务的用户会两边都不签——那正是这次要修的漏签。
+
+        `host` 只用来把「宿主那边也还开着」写进日志，让排障时能看到两条入口。
         """
 
         if host.exposed and host.enabled:
-            reason = (
-                "宿主仍在运行旧版游戏社区自动签到，已跳过插件每日签到循环以免重复签到；"
-                "请在宿主设置里关闭旧版自动签到后重载插件"
+            logger.info(
+                "宿主旧版游戏社区签到开关仍开着；两边都按账号的签到日期去重，"
+                "不会重复提交，插件每日循环照常启动"
             )
-            logger.warning(reason)
-            self._scheduler.block(reason)
-            return
-
-        self._scheduler.unblock()
         self._scheduler.start()
         if self.sign_settings().run_on_startup:
             self._scheduler.trigger_once()

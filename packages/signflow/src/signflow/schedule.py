@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -42,6 +42,21 @@ _TIME_FORMAT = "%H:%M"
 # 只有一次 datetime.now()，却能让「改了就生效」和「休眠跨过签到点后补签」都
 # 变成自然结果。
 POLL_SECONDS = 30.0
+
+# 失败重试的退避上限：持久性故障（磁盘只读、provider 缺失）不能每 30 秒就把
+# 所有账号完整签一遍，但也不该像旧实现那样直接放弃一整天。
+MAX_BACKOFF_SECONDS = 1800.0
+
+# 签到链路（`sign.py` 的 `today`、账号里的 `last_signed_on`、迁移的 `LastSignDate`）
+# 一律按 UTC+8 记日期；调度器算「今天」必须用同一把尺子，否则非东八区机器上
+# 两个「今天」会差一天，出现漏签或多跑一轮空签到。
+UTC8 = timezone(timedelta(hours=8))
+
+
+def _now() -> datetime:
+    """签到链路的统一时钟基准。"""
+
+    return datetime.now(UTC8)
 
 
 def parse_sign_time(value: str | None) -> tuple[int, int]:
@@ -132,38 +147,16 @@ class SignScheduler:
         self._handle: asyncio.Task[None] | None = None
         self._once: asyncio.Task[None] | None = None
         self._last_run_on = ""
-        self._blocked_reason = ""
-
-    @property
-    def blocked_reason(self) -> str:
-        """循环被外部原因挡下的理由；空串表示没被挡。"""
-
-        return self._blocked_reason
-
-    def block(self, reason: str) -> None:
-        """挡下每日循环并取消在跑的任务。
-
-        宿主还带着自己的签到调度时用得上：这里只停插件这一条，用户的账号与
-        手动签到都还在，日志里说明原因即可。
-        """
-
-        self._blocked_reason = reason
-        self._cancel_handles()
-
-    def unblock(self) -> None:
-        """解除挡下状态，下一次 `start` 就能重新挂起循环。"""
-
-        self._blocked_reason = ""
+        # 循环与「启用后立刻签一轮」是两条路径，同一时刻只能有一条在真跑；
+        # 否则签到点前后几秒启用插件会连着空跑两轮（各打一遍 provider 认证）。
+        self._run_lock = asyncio.Lock()
 
     def start(self) -> None:
-        """启用时挂起循环；已有循环在跑、或已被挡下时不重复启动。"""
+        """启用时挂起循环；已有循环在跑时不重复启动。"""
 
-        if self._blocked_reason:
-            logger.warning(f"每日签到循环未启动：{self._blocked_reason}")
-            return
         if self._handle is not None and not self._handle.done():
             return
-        now = datetime.now()
+        now = _now()
         settings = self._plugin.sign_settings()
         # 启用时已经过了当天的签到点，就把今天当作「本插件不负责」，等下一个
         # 签到点再说；只有签到点是在循环活着的时候被跨过去的才补签。
@@ -182,7 +175,8 @@ class SignScheduler:
         结果照常落盘与通知；再跑一次由调用方去重，这里只保证不并发。
         """
 
-        if self._blocked_reason:
+        if not self._plugin.sign_settings().enabled:
+            logger.info("启用后立即签到已跳过：每日自动签到没有开启")
             return
         if self._once is not None and not self._once.done():
             return
@@ -214,15 +208,17 @@ class SignScheduler:
                 task.cancel()
 
     async def _loop(self) -> None:
+        failures = 0
         while True:
             try:
                 settings = self._plugin.sign_settings()
                 if not settings.enabled:
                     await _sleep(POLL_SECONDS)
                     continue
-                now = datetime.now()
+                now = _now()
                 if should_run_now(now, settings.time, last_run_on=self._last_run_on):
                     await self._sign_once()
+                    failures = 0
                     await _sleep(1.0)
                     continue
                 # 最多睡 30 秒就重新算一次：改时间、改开关、系统休眠都能立刻反映。
@@ -231,28 +227,45 @@ class SignScheduler:
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - 循环要活着，错误进日志
-                logger.error(f"自动签到循环异常，{POLL_SECONDS:.0f} 秒后重试：{error}")
-                await _sleep(POLL_SECONDS)
+                failures += 1
+                delay = min(POLL_SECONDS * 2**failures, MAX_BACKOFF_SECONDS)
+                logger.error(
+                    f"自动签到失败（连续 {failures} 次），{delay:.0f} 秒后重试：{error}"
+                )
+                await _sleep(delay)
 
     async def _sign_once(self) -> None:
-        """跑一轮签到、记下今天的日期、按设置发通知。"""
+        """跑一轮签到、记下这一轮属于哪天、按设置发通知。
 
-        settings = self._plugin.sign_settings()
-        results = await self._plugin.run_sign_in(wait=True)
-        # 跑完再取日期：跨 0 点的一轮要记成新的一天，否则次日的去重会漏。
-        self._last_run_on = datetime.now().strftime("%Y-%m-%d")
-        if settings.notify and results:
-            await self._notify(results)
+        日期在开跑之前取：`sign.py` 也是开跑时算 `today` 并写进账号的
+        `last_signed_on`，两边必须同一个日子。若等跑完再取，23:59 起跑、0:01
+        结束的一轮会把账号记成 D-1、把调度器记成 D，于是 D 白天被判成「今天
+        已经跑过」而整天不签。
+        """
+
+        async with self._run_lock:
+            settings = self._plugin.sign_settings()
+            now = _now()
+            if not should_run_now(now, settings.time, last_run_on=self._last_run_on):
+                # 排队期间另一条路径已经跑完这一轮，别再空跑一次。
+                return
+            run_on = now.strftime("%Y-%m-%d")
+            results = await self._plugin.run_sign_in(wait=True)
+            self._last_run_on = run_on
+            if settings.notify and results:
+                await self._notify(results)
 
     async def _run_once(self) -> None:
         """启用后立即签到的那一次；失败只记日志，不影响循环。"""
 
         try:
-            settings = self._plugin.sign_settings()
-            results = await self._plugin.run_sign_in(wait=True)
-            self._last_run_on = datetime.now().strftime("%Y-%m-%d")
-            if settings.notify and results:
-                await self._notify(results)
+            async with self._run_lock:
+                settings = self._plugin.sign_settings()
+                run_on = _now().strftime("%Y-%m-%d")
+                results = await self._plugin.run_sign_in(wait=True)
+                self._last_run_on = run_on
+                if settings.notify and results:
+                    await self._notify(results)
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - 一次性补签不该拖垮启用流程

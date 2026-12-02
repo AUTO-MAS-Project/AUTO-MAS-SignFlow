@@ -184,19 +184,16 @@ class _SigningPlugin:
         return []
 
 
-def test_scheduler_block_prevents_the_loop_from_starting() -> None:
-    """宿主自己的签到还开着时，插件循环连启动都不该启动。"""
+def test_scheduler_start_is_idempotent() -> None:
+    """重复 start 不该留下第二条循环：否则同一天会被签两遍。"""
 
     async def scenario() -> None:
-        scheduler = SignScheduler(_SigningPlugin())
-        scheduler.block("宿主仍在运行旧版签到")
-        assert scheduler.blocked_reason == "宿主仍在运行旧版签到"
+        plugin = _SigningPlugin(time="07:00")
+        scheduler = SignScheduler(plugin)
         scheduler.start()
-        assert scheduler._handle is None
-        scheduler.unblock()
-        assert scheduler.blocked_reason == ""
+        handle = scheduler._handle
         scheduler.start()
-        assert isinstance(scheduler._handle, asyncio.Task)
+        assert scheduler._handle is handle
         await scheduler.stop()
 
     asyncio.run(scenario())
@@ -205,14 +202,16 @@ def test_scheduler_block_prevents_the_loop_from_starting() -> None:
 def test_scheduler_does_not_sign_right_after_enable() -> None:
     """启用插件不是签到信号：当天已过点也等下一个签到点（旧习惯）。"""
 
+    plugin = _SigningPlugin(time="00:00")
+
     async def scenario() -> None:
-        plugin = _SigningPlugin(time="00:00")
         scheduler = SignScheduler(plugin)
         scheduler.start()
         await asyncio.sleep(0.05)
         await scheduler.stop()
 
     asyncio.run(scenario())
+    assert plugin.calls == []
 
 
 class _Clock(datetime):
@@ -277,3 +276,80 @@ def test_scheduler_catches_up_once_after_time_jumps_past_the_sign_time(
     asyncio.run(scenario())
     assert plugin.calls == [True]
     assert _Clock.current >= datetime(2026, 1, 1, 8, 0)
+
+
+def test_run_on_startup_is_skipped_when_daily_sign_is_disabled() -> None:
+    """关掉每日签到后，启用插件不该因为 `RunOnStartup` 又签一轮。"""
+
+    plugin = _SigningPlugin(enabled=False, time="00:00")
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(plugin)
+        scheduler.trigger_once()
+        await asyncio.sleep(0.05)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert plugin.calls == []
+
+
+def test_sign_once_records_the_day_the_round_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """23:59 起跑、0:01 结束的一轮属于前一天；记成次日会让 D 白天整天漏签。"""
+
+    _Clock.current = datetime(2026, 1, 1, 23, 59, 30)
+    plugin = _SigningPlugin(time="23:59")
+
+    async def fake_run(force: bool = False, *, wait: bool = False):
+        plugin.calls.append(wait)
+        _Clock.current += timedelta(minutes=2)
+        return []
+
+    monkeypatch.setattr(plugin, "run_sign_in", fake_run)
+    monkeypatch.setattr("signflow.schedule.datetime", _Clock)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(plugin)
+        await scheduler._sign_once()
+        return scheduler._last_run_on
+
+    assert asyncio.run(scenario()) == "2026-01-01"
+    # 次日到了签到点：因为上一轮记的是 1 号，2 号这轮还要跑
+    assert should_run_now(datetime(2026, 1, 2, 8, 0), "08:00", last_run_on="2026-01-01")
+
+
+def test_loop_backs_off_after_a_failed_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """持久性故障不能每 30 秒就把所有账号完整签一遍。"""
+
+    delays: list[float] = []
+    _Clock.current = datetime(2026, 1, 1, 7, 59, 59)
+
+    class _BrokenPlugin(_SigningPlugin):
+        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+            self.calls.append(wait)
+            raise RuntimeError("provider 缺失")
+
+    plugin = _BrokenPlugin(time="08:00")
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+        _Clock.current += timedelta(seconds=seconds)
+        if len(delays) >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("signflow.schedule.datetime", _Clock)
+    monkeypatch.setattr("signflow.schedule._sleep", fake_sleep)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(plugin)
+        scheduler.start()
+        await asyncio.sleep(0)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert plugin.calls == [True]
+    # 第一次是签到点前 1 秒的小睡（30 秒轮询的上限内），失败后按 60 秒退避
+    assert delays == [1.0, POLL_SECONDS * 2]
