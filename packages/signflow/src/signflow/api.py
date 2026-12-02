@@ -53,9 +53,9 @@ def require_host_ui(request: Request) -> None:
     """校验写请求确实来自本机宿主界面。
 
     宿主桥转发 `panel.request` 时会带上 `X-Plugin-Ui-Provider/Activation/Page`，
-    但宿主自己的页面不发这些头，所以这里只做「带了就必须自洽」的校验：来源端口
-    不是本机、Origin 不是本机、面板身份指向别的插件，或只给了部分头，一律拒绝。
-    这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
+    但宿主自己的页面不发这些头，所以这里只做「带了就必须齐全自洽」的校验：来源
+    端口不是本机、Origin 不是本机、面板身份指向别的插件，或三个头只给了一部分，
+    一律拒绝。这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
     """
 
     client = request.client
@@ -71,6 +71,9 @@ def require_host_ui(request: Request) -> None:
     page = request.headers.get("x-plugin-ui-page", "")
     if provider and provider != _PLUGIN_ID:
         raise HTTPException(status_code=403, detail="面板身份与插件不符")
+    if provider and not (activation and page):
+        # 宿主桥三个头一起发；只带 Provider 说明不是它，或者被别的程序拼过。
+        raise HTTPException(status_code=403, detail="面板身份不完整")
     if not provider and (activation or page):
         raise HTTPException(status_code=403, detail="缺少面板身份")
 

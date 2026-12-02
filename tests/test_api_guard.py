@@ -91,6 +91,31 @@ def test_partial_panel_headers_are_rejected() -> None:
         require_host_ui(_request(headers={"X-Plugin-Ui-Page": "gamesign"}))
 
 
+def test_provider_without_session_is_rejected() -> None:
+    """只带 Provider 却没有 Activation/Page：宿主桥三个头从来是一起发的。"""
+
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(_request(headers={"X-Plugin-Ui-Provider": "signflow"}))
+
+    assert error.value.status_code == 403
+
+
+def test_provider_without_page_is_rejected() -> None:
+    """少了 Page 就说不清请求来自哪个面板页面，同样拒绝。"""
+
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(
+            _request(
+                headers={
+                    "X-Plugin-Ui-Provider": "signflow",
+                    "X-Plugin-Ui-Activation": "activation",
+                }
+            )
+        )
+
+    assert error.value.status_code == 403
+
+
 def test_complete_panel_identity_passes() -> None:
     """宿主桥转发的完整身份可以放行。"""
 
