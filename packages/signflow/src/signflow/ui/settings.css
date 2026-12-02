@@ -1,0 +1,221 @@
+/* SignFlow 设置面板的排版样式。
+ * 宿主是原生 Vue 挂载，AntD 组件自带主题；这里只管排布，
+ * 不给文字上色，避免在亮/暗两种主题下出现看不清的对比度。
+ */
+.sf-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sf-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sf-header__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sf-header__summary {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.65;
+}
+
+.sf-card {
+  width: 100%;
+}
+
+.sf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px 16px;
+}
+
+.sf-group + .sf-group {
+  margin-top: 16px;
+}
+
+.sf-group__title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.sf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sf-field__label {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.sf-field__hint {
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.sf-field__error {
+  font-size: 12px;
+  color: #ff4d4f;
+}
+
+.sf-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sf-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sf-account--active {
+  border-color: #1677ff;
+}
+
+.sf-account__main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sf-account__name {
+  max-width: 240px;
+}
+
+span.sf-account__name {
+  font-weight: 600;
+}
+
+.sf-account__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.sf-account__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sf-accounts__footer {
+  margin-top: 8px;
+}
+
+.sf-credentials {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.sf-credentials__title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.sf-credentials__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sf-credential {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sf-credential__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 200px;
+}
+
+.sf-credential__targets {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.sf-credential__input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.sf-results__meta {
+  font-size: 12px;
+  opacity: 0.65;
+  margin-bottom: 8px;
+}
+
+.sf-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.sf-result__account {
+  min-width: 160px;
+  font-weight: 500;
+}
+
+.sf-result__message {
+  opacity: 0.7;
+}
+
+.sf-features {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.sf-feature {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.sf-login__hint {
+  font-size: 12px;
+  opacity: 0.65;
+  margin: 0 0 8px;
+}
+
+.sf-login__code {
+  margin-top: 8px;
+}
+
+.sf-login__message {
+  margin: 8px 0 0;
+  font-size: 12px;
+  opacity: 0.75;
+}

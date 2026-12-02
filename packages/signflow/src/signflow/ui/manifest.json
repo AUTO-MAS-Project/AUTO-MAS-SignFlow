@@ -3,8 +3,11 @@
   "pages": {
     "settings": {
       "web": {
-        "entry": "index.html",
-        "panelApi": 1
+        "entry": "settings.js",
+        "panelApi": 2,
+        "styles": [
+          "settings.css"
+        ]
       }
     }
   },
