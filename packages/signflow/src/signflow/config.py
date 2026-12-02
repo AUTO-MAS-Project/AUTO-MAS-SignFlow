@@ -30,13 +30,13 @@ from pydantic import Field
 
 
 class CacheFields(ConfigGroup):
-    """社区数据缓存策略。"""
+    """日常便签缓存策略（内部设置，不在插件设置页展示）。"""
 
     ActivityTtlSeconds: int = Field(
-        default=180,
+        default=240,
         ge=30,
         le=3600,
-        description="减少重复请求、加快页面响应、降低风控概率、账号变更自动失效",
+        description="日常便签缓存有效期（秒）",
     )
 
 
@@ -47,9 +47,13 @@ class SignFields(ConfigGroup):
         default=True,
         description="启用每日自动签到",
     )
-    MiyousheCoin: bool = Field(
+    MiyousheCoin: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
         default=True,
-        description="签到米游币（米游社每日任务）",
+        description="签到米游币（米游社每日任务）；设置页已移除开关，固定启用",
+    )
+    RunOnStartup: bool = Field(
+        default=False,
+        description="应用启动并启用插件后立即执行一次签到",
     )
     Time: str = Field(
         default="08:00",
@@ -59,10 +63,6 @@ class SignFields(ConfigGroup):
     Notify: bool = Field(
         default=True,
         description="签到完成后发送通知",
-    )
-    RunOnStartup: bool = Field(
-        default=False,
-        description="应用启动并启用插件后立即执行一次签到",
     )
 
 
@@ -82,11 +82,11 @@ class HandoffFields(ConfigGroup):
 class SignFlowConfig(PluginConfig):
     """SignFlow 核心插件的持久化配置。"""
 
-    # 便笺缓存由 signflow-notes 持有，有效期却属于核心插件的配置面：用户要能在
-    # 插件设置里直接改，所以这组不隐藏，取值由门面转交给便笺插件。
-    Cache: CacheFields = Field(
+    # 便笺缓存由 signflow-notes 持有，有效期属于内部策略；设置页不再展示
+    # 「社区数据缓存」分组，默认 240 秒，由门面转交给便笺插件。
+    Cache: Annotated[CacheFields, ui(visibility=UiVisibility.HIDE)] = Field(
         default_factory=CacheFields,
-        description="社区数据缓存策略",
+        description="日常便签缓存策略",
     )
     Sign: SignFields = Field(
         default_factory=SignFields,

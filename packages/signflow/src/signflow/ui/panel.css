@@ -207,11 +207,12 @@
 .signflow-panel .sf-accounts-head { align-items: flex-end; }
 .signflow-panel .sf-create-row { display: flex; align-items: center; gap: 8px; }
 .signflow-panel .sf-new-name { width: 180px; }
-.signflow-panel .sf-account-list { display: flex; flex-direction: column; gap: 10px; }
+.signflow-panel .sf-account-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; align-items: stretch; }
 .signflow-panel .sf-account-card {
   display: flex;
   flex-direction: column;
   gap: 11px;
+  min-width: 0;
   padding: 14px;
   border: 1px solid var(--sf-border);
   border-radius: 14px;
@@ -237,30 +238,78 @@
   font-weight: 700;
 }
 .signflow-panel .sf-account-identity { flex: 1 1 220px; min-width: 160px; }
-.signflow-panel .sf-account-identity .sf-name { width: 100%; max-width: 300px; font-weight: 600; }
+.signflow-panel .sf-account-name-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.signflow-panel .sf-account-name { overflow: hidden; color: var(--sf-text); font-size: 14px; font-weight: 650; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.signflow-panel .sf-account-identity .sf-name { width: 100%; max-width: none; font-weight: 600; }
 .signflow-panel .sf-account-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 4px; color: var(--sf-muted); font-size: 11px; }
 .signflow-panel .sf-meta-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--sf-border); }
 .signflow-panel .sf-account-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .signflow-panel .sf-account-badges { display: flex; flex-wrap: wrap; gap: 5px; }
 .signflow-panel .sf-account-badges .sf-tag { padding: 2px 8px; font-size: 11px; }
 .signflow-panel .sf-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .65; }
-.signflow-panel .sf-credentials { border-top: 1px dashed var(--sf-border); padding-top: 10px; }
-.signflow-panel .sf-credentials > summary {
+
+/* ---------- Sign results ---------- */
+.signflow-panel .sf-result-list { display: flex; flex-direction: column; gap: 14px; }
+.signflow-panel .sf-result-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--sf-border);
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--sf-bg-soft) 62%, var(--sf-bg)), var(--sf-bg));
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+.signflow-panel .sf-result-card:hover {
+  border-color: color-mix(in srgb, var(--sf-primary) 24%, var(--sf-border));
+  box-shadow: 0 8px 22px color-mix(in srgb, #0f172a 5%, transparent);
+}
+.signflow-panel .sf-result-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  color: var(--sf-muted);
-  cursor: pointer;
-  font-size: 11px;
-  list-style: none;
-  user-select: none;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--sf-border);
 }
-.signflow-panel .sf-credentials > summary::-webkit-details-marker { display: none; }
-.signflow-panel .sf-credentials > summary::after { content: "⌄"; font-size: 15px; line-height: 1; transition: transform .18s ease; }
-.signflow-panel .sf-credentials[open] > summary::after { transform: rotate(180deg); }
-.signflow-panel .sf-summary-count { margin-left: auto; color: var(--sf-primary); font-weight: 600; }
-.signflow-panel .sf-credentials .sf-grid { margin-top: 10px; }
+.signflow-panel .sf-result-title { min-width: 0; }
+.signflow-panel .sf-result-game { display: block; font-size: 14px; font-weight: 650; line-height: 1.35; }
+.signflow-panel .sf-result-platform { display: inline-flex; margin-top: 3px; color: var(--sf-muted); font-size: 11px; }
+.signflow-panel .sf-result-head > .sf-tag { flex: 0 0 auto; }
+.signflow-panel .sf-result-rows { display: flex; flex-direction: column; }
+.signflow-panel .sf-result-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--sf-border);
+  transition: background .15s ease;
+}
+.signflow-panel .sf-result-row:first-child { border-top: 0; }
+.signflow-panel .sf-result-row:hover { background: color-mix(in srgb, var(--sf-primary) 4%, transparent); }
+.signflow-panel .sf-result-check {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+.signflow-panel .sf-check-ok { background: var(--sf-success); }
+.signflow-panel .sf-check-skip { background: color-mix(in srgb, var(--sf-muted) 35%, transparent); color: var(--sf-muted); }
+.signflow-panel .sf-check-bad { background: var(--sf-danger); }
+.signflow-panel .sf-result-main { min-width: 0; }
+.signflow-panel .sf-result-row-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.signflow-panel .sf-result-row-title { font-size: 13px; font-weight: 650; line-height: 1.35; }
+.signflow-panel .sf-result-sub { margin-top: 2px; color: var(--sf-muted); font-size: 11px; overflow-wrap: anywhere; }
+.signflow-panel .sf-result-meta-line { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; color: var(--sf-muted); font-size: 11px; }
+.signflow-panel .sf-result-reward { color: var(--sf-success); }
+.signflow-panel .sf-result-time { color: var(--sf-muted); }
+.signflow-panel .sf-result-reason { margin-top: 4px; color: var(--sf-danger); font-size: 11px; }
 
 /* ---------- Form controls ---------- */
 .signflow-panel .sf-row { display: flex; align-items: center; gap: 8px; }
@@ -338,6 +387,51 @@
 .signflow-panel .sf-btn-danger-ghost:hover { border-color: color-mix(in srgb, var(--sf-danger) 34%, transparent); background: color-mix(in srgb, var(--sf-danger) 6%, transparent); }
 .signflow-panel .sf-check { display: inline-flex; align-items: center; gap: 6px; color: var(--sf-muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
 .signflow-panel .sf-check input { accent-color: var(--sf-primary); }
+.signflow-panel .sf-check-tip { position: relative; }
+.signflow-panel .sf-info {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border: 1px solid var(--sf-border);
+  border-radius: 50%;
+  color: var(--sf-muted);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+}
+.signflow-panel .sf-check-tip::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 60;
+  width: max-content;
+  max-width: min(340px, 70vw);
+  padding: 8px 10px;
+  border: 1px solid var(--sf-border);
+  border-radius: 10px;
+  background: var(--sf-bg);
+  color: var(--sf-text);
+  box-shadow: 0 10px 28px color-mix(in srgb, #0f172a 14%, transparent);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  pointer-events: none;
+  transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
+}
+.signflow-panel .sf-check-tip:hover::after {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
 
 /* Custom switch */
 .signflow-panel .sf-switch { position: relative; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
@@ -433,6 +527,7 @@
   .signflow-panel .sf-accounts-head { align-items: flex-start; }
   .signflow-panel .sf-create-row { width: 100%; }
   .signflow-panel .sf-new-name { flex: 1; width: auto; }
+  .signflow-panel .sf-account-list { grid-template-columns: 1fr; }
 }
 @media (max-width: 520px) {
   .signflow-panel .sf-hero { padding: 18px; }
@@ -443,4 +538,228 @@
   .signflow-panel .sf-account-actions { width: 100%; margin-left: 51px; }
   .signflow-panel .sf-hero-stats { flex-wrap: wrap; }
   .signflow-panel .sf-hero-stat { min-width: 90px; }
+}
+
+/* Settings: keep all schedule fields in one full-width column */
+.signflow-panel .sf-settings-card .declarative-field-grid {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+/* ---------- Account management drawer ---------- */
+.signflow-panel .sf-drawer-mask {
+  position: fixed;
+  top: 32px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: flex-end;
+  background: color-mix(in srgb, #0f172a 36%, transparent);
+  backdrop-filter: blur(2px);
+}
+.signflow-panel .sf-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, calc(100vw - 28px));
+  height: 100%;
+  border-left: 1px solid var(--sf-border);
+  background: var(--sf-bg);
+  box-shadow: -18px 0 50px color-mix(in srgb, #0f172a 18%, transparent);
+  animation: sf-drawer-in .2s ease-out;
+}
+@keyframes sf-drawer-in {
+  from { opacity: .5; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.signflow-panel .sf-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 24px 16px;
+  border-bottom: 1px solid var(--sf-border);
+}
+.signflow-panel .sf-drawer-title { margin: 3px 0 0; color: var(--sf-text); font-size: 18px; font-weight: 700; line-height: 1.35; }
+.signflow-panel .sf-drawer-sub { margin: 4px 0 0; color: var(--sf-muted); font-size: 12px; }
+.signflow-panel .sf-drawer-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border: 1px solid var(--sf-border);
+  border-radius: 9px;
+  background: var(--sf-bg);
+  color: var(--sf-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 20px;
+  line-height: 1;
+}
+.signflow-panel .sf-drawer-close:hover { border-color: var(--sf-primary); color: var(--sf-primary); }
+.signflow-panel .sf-drawer-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 15px;
+  overflow-y: auto;
+  padding: 18px 24px 24px;
+}
+.signflow-panel .sf-drawer-section { display: flex; flex-direction: column; gap: 9px; padding-top: 15px; border-top: 1px solid var(--sf-border); }
+.signflow-panel .sf-drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.signflow-panel .sf-drawer-section-head strong { color: var(--sf-text); font-size: 13px; font-weight: 650; }
+.signflow-panel .sf-drawer-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #d97706 24%, var(--sf-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, #f59e0b 8%, var(--sf-bg));
+  color: var(--sf-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.signflow-panel .sf-drawer-note-icon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  border: 1px solid color-mix(in srgb, #d97706 48%, transparent);
+  border-radius: 50%;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 700;
+}
+.signflow-panel .sf-drawer-note-title { display: block; margin-bottom: 3px; color: var(--sf-text); font-size: 12px; font-weight: 650; }
+.signflow-panel .sf-drawer-note p { margin: 0; }
+.signflow-panel .sf-field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.signflow-panel .sf-field-head .sf-field-label { margin: 0; }
+.signflow-panel .sf-login-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sf-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.signflow-panel .sf-login-link:hover { text-decoration: underline; }
+.signflow-panel .sf-login-link:disabled { opacity: .45; cursor: default; text-decoration: none; }
+.signflow-panel .sf-login-icon { display: inline-flex; width: 14px; height: 14px; }
+.signflow-panel .sf-login-icon svg { width: 14px; height: 14px; }
+.signflow-panel .sf-login-manual { color: var(--sf-muted); font-size: 11px; white-space: nowrap; }
+.signflow-panel .sf-token-input-wrap { position: relative; }
+.signflow-panel .sf-token-input-wrap .sf-input { padding-right: 34px; }
+.signflow-panel .sf-token-eye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sf-muted);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+.signflow-panel .sf-token-eye:hover { color: var(--sf-primary); background: var(--sf-bg); }
+.signflow-panel .sf-token-eye:disabled { opacity: .4; cursor: default; }
+.signflow-panel .sf-token-eye svg { width: 15px; height: 15px; }
+.signflow-panel .sf-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--sf-border);
+  background: var(--sf-bg);
+}
+.signflow-panel .sf-drawer-foot-actions { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 620px) {
+  .signflow-panel .sf-drawer { width: 100%; }
+  .signflow-panel .sf-drawer-head, .signflow-panel .sf-drawer-body, .signflow-panel .sf-drawer-foot { padding-left: 16px; padding-right: 16px; }
+}
+
+/* ---------- Token login dialog ---------- */
+.signflow-panel .sf-login-mask {
+  position: fixed;
+  inset: 32px 0 0 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, .32);
+  backdrop-filter: blur(2px);
+}
+.signflow-panel .sf-login-dialog {
+  width: min(420px, 100%);
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  border: 1px solid var(--sf-border);
+  border-radius: 16px;
+  background: var(--sf-bg);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, .22);
+}
+.signflow-panel .sf-login-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 14px;
+  border-bottom: 1px solid var(--sf-border);
+}
+.signflow-panel .sf-login-title { margin: 3px 0 0; color: var(--sf-text); font-size: 17px; font-weight: 700; line-height: 1.35; }
+.signflow-panel .sf-login-sub { margin: 4px 0 0; color: var(--sf-muted); font-size: 12px; }
+.signflow-panel .sf-login-body { padding: 18px 22px 22px; }
+.signflow-panel .sf-qr-login { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.signflow-panel .sf-qr-frame {
+  display: grid;
+  place-items: center;
+  width: 240px;
+  height: 240px;
+  overflow: hidden;
+  border: 1px solid var(--sf-border);
+  border-radius: 12px;
+  background: var(--sf-card);
+}
+.signflow-panel .sf-qr-frame canvas, .signflow-panel .sf-qr-frame svg { max-width: 100%; height: auto; }
+.signflow-panel .sf-qr-placeholder { padding: 24px; color: var(--sf-muted); font-size: 12px; line-height: 1.7; text-align: center; }
+.signflow-panel .sf-qr-fallback { padding: 14px; color: var(--sf-muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; text-align: center; }
+.signflow-panel .sf-login-status { color: var(--sf-text); font-size: 13px; line-height: 1.5; text-align: center; }
+.signflow-panel .sf-login-status-waiting, .signflow-panel .sf-login-status-scanned, .signflow-panel .sf-login-status-saving { color: var(--sf-primary); }
+.signflow-panel .sf-login-status-done { color: var(--sf-success); }
+.signflow-panel .sf-login-status-expired, .signflow-panel .sf-login-status-error { color: var(--sf-danger); }
+.signflow-panel .sf-login-hint { margin: 0; color: var(--sf-muted); font-size: 12px; line-height: 1.6; text-align: center; }
+.signflow-panel .sf-login-form { display: flex; flex-direction: column; gap: 12px; }
+.signflow-panel .sf-login-form > .sf-btn { width: 100%; }
+.signflow-panel .sf-sms-row { display: flex; align-items: center; gap: 8px; }
+.signflow-panel .sf-sms-row .sf-input { flex: 1 1 auto; min-width: 0; }
+.signflow-panel .sf-sms-row .sf-btn { flex: 0 0 auto; white-space: nowrap; }
+.signflow-panel .sf-login-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.signflow-panel .sf-login-actions .sf-btn { width: auto; }
+.signflow-panel .sf-login-error, .signflow-panel .sf-login-note {
+  padding: 9px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.signflow-panel .sf-login-error { border: 1px solid color-mix(in srgb, #dc2626 28%, var(--sf-border)); background: color-mix(in srgb, #ef4444 7%, var(--sf-bg)); color: #b91c1c; }
+.signflow-panel .sf-login-note { border: 1px solid var(--sf-border); background: var(--sf-card); color: var(--sf-muted); }
+@media (max-width: 620px) {
+  .signflow-panel .sf-login-mask { padding: 14px; }
+  .signflow-panel .sf-login-head { padding: 16px 16px 12px; }
+  .signflow-panel .sf-login-body { padding: 14px 16px 18px; }
+  .signflow-panel .sf-qr-frame { width: 220px; height: 220px; }
 }

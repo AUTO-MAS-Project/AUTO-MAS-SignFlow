@@ -4,6 +4,7 @@
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue } = globalThis.__AUTO_MAS_HOST__;
   const { computed, defineComponent, h, onMounted, ref } = vue;
+  const QRCode = globalThis.__AUTO_MAS_HOST__.antd?.QRCode || null;
 
   const FALLBACK_FIELDS = [
     { platformId: "skland", field: "SklandToken", labelKey: "panel.platform.skland", actions: [] },
@@ -22,10 +23,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   };
   const TAB_ICONS = {
     accounts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
-    sign: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.4 2.4 4.8-5.2"/></svg>',
     notes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>',
     gacha: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>',
     token: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9M16 4l3 3M18 2l4 4"/></svg>',
+  };
+  const LOGIN_ICONS = {
+    qr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/><path d="m3 3 18 18"/></svg>',
   };
 
   function t(panel, key, fallback) {
@@ -49,7 +54,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const metadataError = ref("");
       const accounts = ref([]);
       const accountsError = ref("");
-      const drafts = ref({});
+      const managedUid = ref("");
+      const managedDraft = ref(null);
+      const manageSaving = ref(false);
+      const togglingUid = ref("");
+      const revealedTokens = ref({});
       const lastResult = ref(null);
       const loading = ref(false);
       const signing = ref(false);
@@ -76,6 +85,29 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const loginHint = ref("");
       const tokenLoading = ref(false);
 
+      const manageLogin = ref(null);
+      const qrTicket = ref("");
+      const qrDevice = ref("");
+      const qrUrl = ref("");
+      const qrStatus = ref("idle");
+      const qrStatusText = ref("");
+      const qrLoading = ref(false);
+      const qrSaving = ref(false);
+      const passwordPhone = ref("");
+      const passwordValue = ref("");
+      const passwordLoading = ref(false);
+      const smsPhone = ref("");
+      const smsCode = ref("");
+      const smsSession = ref("");
+      const smsSessionPhone = ref("");
+      const smsSending = ref(false);
+      const smsSubmitting = ref(false);
+      const smsNotice = ref("");
+      const loginError = ref("");
+      let qrTimer = null;
+      let qrSession = 0;
+      let qrPolling = false;
+
       const surface = computed(() => props.panel.surface || props.panel.target?.kind || "settings");
       const isSettings = computed(() => surface.value === "settings");
       const editable = computed(() => isSettings.value && !props.panel.locked.value && !props.panel.busy.value);
@@ -84,6 +116,17 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return Array.isArray(rows) && rows.length ? rows : FALLBACK_FIELDS;
       });
       const feature = name => metadata.value?.features?.[name] || "unavailable";
+      const managedAccount = computed(() => accounts.value.find(account => account.uid === managedUid.value) || null);
+      const managedConfiguredCount = computed(() => {
+        const account = managedAccount.value;
+        const draft = managedDraft.value;
+        if (!account || !draft) return 0;
+        const configured = new Set(account.configured || []);
+        for (const item of credentialFields.value) {
+          if (String(draft.tokens?.[item.field] || "").trim()) configured.add(item.field);
+        }
+        return configured.size;
+      });
       const enabledAccounts = computed(() => accounts.value.filter(account => account.enabled).length);
       const configuredAccounts = computed(() => accounts.value.filter(account => (account.configured || []).length).length);
       const resultSummary = computed(() => {
@@ -128,23 +171,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return row && Array.isArray(row.actions) ? row.actions : [];
       }
 
-      function ensureDraft(account) {
-        const current = drafts.value[account.uid] || {};
-        if (!current.tokens) current.tokens = {};
-        if (current.name === undefined) current.name = account.name;
-        if (current.enabled === undefined) current.enabled = account.enabled;
-        if (drafts.value[account.uid] === undefined) drafts.value[account.uid] = current;
-        return current;
-      }
-
-      function setDraft(account, field, value) {
-        ensureDraft(account)[field] = value;
-      }
-
-      function setTokenDraft(account, field, value) {
-        ensureDraft(account).tokens[field] = value;
-      }
-
       async function loadMetadata() {
         metadataError.value = "";
         try {
@@ -155,13 +181,26 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      function prioritizeEnabledAccounts(items) {
+        return [...items].sort(
+          (left, right) => Number(Boolean(right.enabled)) - Number(Boolean(left.enabled)),
+        );
+      }
+
+      function prioritizeConfiguredFields(items, configuredFields) {
+        const configured = new Set(configuredFields);
+        return [...items].sort(
+          (left, right) => Number(configured.has(right.field)) - Number(configured.has(left.field)),
+        );
+      }
+
       async function loadAccounts() {
         accountsError.value = "";
         try {
           const data = await api("GET", "/accounts");
-          accounts.value = Array.isArray(data.accounts) ? data.accounts : [];
-          drafts.value = {};
-          for (const account of accounts.value) ensureDraft(account);
+          accounts.value = prioritizeEnabledAccounts(
+            Array.isArray(data.accounts) ? data.accounts : [],
+          );
         } catch (error) {
           accounts.value = [];
           accountsError.value = messageOf(error);
@@ -199,24 +238,386 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
-      async function saveAccount(account) {
-        const draft = ensureDraft(account);
+      function openManage(account) {
+        if (!editable.value) return;
+        managedUid.value = account.uid;
+        managedDraft.value = {
+          name: account.name || "",
+          enabled: Boolean(account.enabled),
+          tokens: {},
+          deviceId: "",
+          deviceFp: "",
+        };
+      }
+
+      function closeManage(force = false) {
+        if (manageSaving.value && !force) return;
+        resetCredentialLogin();
+        managedUid.value = "";
+        managedDraft.value = null;
+      }
+
+      function updateManagedField(field, value) {
+        if (!managedDraft.value) return;
+        managedDraft.value = { ...managedDraft.value, [field]: value };
+      }
+
+      function updateManagedToken(field, value) {
+        if (!managedDraft.value) return;
+        managedDraft.value = {
+          ...managedDraft.value,
+          tokens: { ...managedDraft.value.tokens, [field]: value },
+        };
+      }
+
+      async function saveManagedAccount() {
+        const account = managedAccount.value;
+        const draft = managedDraft.value;
+        if (!account || !draft) return;
+        const name = String(draft.name || "").trim();
+        if (!name) return notify(t(props.panel, "panel.accounts.nameRequired", "先填写账号名称"), true);
+
         const tokens = {};
         for (const item of credentialFields.value) {
           const value = String(draft.tokens?.[item.field] || "").trim();
           if (value) tokens[item.field] = value;
         }
-        const body = { name: String(draft.name || "").trim(), enabled: Boolean(draft.enabled), tokens };
+        const body = { name, enabled: Boolean(draft.enabled), tokens };
         const deviceId = String(draft.deviceId || "").trim();
         const deviceFp = String(draft.deviceFp || "").trim();
         if (deviceId) body.deviceId = deviceId;
         if (deviceFp) body.deviceFp = deviceFp;
+
+        manageSaving.value = true;
         try {
           await api("PATCH", `/accounts/${encodeURIComponent(account.uid)}`, body);
           notify(t(props.panel, "panel.accounts.saved", "账号已保存"));
+          closeManage(true);
           await loadAccounts();
         } catch (error) {
           notify(messageOf(error), true);
+        } finally {
+          manageSaving.value = false;
+        }
+      }
+
+      async function toggleAccount(account, enabled) {
+        if (!editable.value || togglingUid.value) return;
+        togglingUid.value = account.uid;
+        try {
+          await api("PATCH", `/accounts/${encodeURIComponent(account.uid)}`, { enabled });
+          await loadAccounts();
+        } catch (error) {
+          notify(messageOf(error), true);
+          await loadAccounts();
+        } finally {
+          togglingUid.value = "";
+        }
+      }
+
+      function credentialLoginKind(field) {
+        if (field === "SklandToken" || field === "MiyousheToken") return "qr";
+        if (field === "TaygedoToken") return "password";
+        if (field === "KuroToken") return "sms";
+        return "";
+      }
+
+      function credentialLoginLabel(field) {
+        const kind = credentialLoginKind(field);
+        if (kind === "qr") return t(props.panel, "panel.accounts.qrLogin", "扫码获取 Token");
+        if (kind === "password") return t(props.panel, "panel.accounts.passwordLogin", "账密获取 Token");
+        if (kind === "sms") return t(props.panel, "panel.accounts.smsLogin", "短信获取 Token");
+        return t(props.panel, "panel.accounts.manualCredential", "手动粘贴凭据");
+      }
+
+      function orderedCredentialFields() {
+        const order = ["SklandToken", "MiyousheToken", "CloudGenshinToken", "TaygedoToken", "KuroToken"];
+        return [...credentialFields.value].sort((left, right) => {
+          const leftIndex = order.indexOf(left.field);
+          const rightIndex = order.indexOf(right.field);
+          return (leftIndex === -1 ? 99 : leftIndex) - (rightIndex === -1 ? 99 : rightIndex);
+        });
+      }
+
+      function resetCredentialLogin() {
+        if (qrTimer) {
+          clearTimeout(qrTimer);
+          qrTimer = null;
+        }
+        qrSession += 1;
+        qrPolling = false;
+        qrTicket.value = "";
+        qrDevice.value = "";
+        qrUrl.value = "";
+        qrStatus.value = "idle";
+        qrStatusText.value = "";
+        qrLoading.value = false;
+        qrSaving.value = false;
+        passwordPhone.value = "";
+        passwordValue.value = "";
+        passwordLoading.value = false;
+        smsPhone.value = "";
+        smsCode.value = "";
+        smsSession.value = "";
+        smsSessionPhone.value = "";
+        smsSending.value = false;
+        smsSubmitting.value = false;
+        smsNotice.value = "";
+        loginError.value = "";
+        revealedTokens.value = {};
+        manageLogin.value = null;
+      }
+
+      function openCredentialLogin(field) {
+        if (!editable.value || manageSaving.value) return;
+        const kind = credentialLoginKind(field);
+        if (!kind) return;
+        if (kind === "qr") {
+          void startQrLogin(field);
+          return;
+        }
+        resetCredentialLogin();
+        manageLogin.value = { kind, field };
+      }
+
+      function toggleTokenVisibility(field) {
+        revealedTokens.value = {
+          ...revealedTokens.value,
+          [field]: !revealedTokens.value[field],
+        };
+      }
+
+      function scheduleQrPoll(session) {
+        if (qrTimer) clearTimeout(qrTimer);
+        qrTimer = setTimeout(() => {
+          qrTimer = null;
+          void pollQrLogin(session);
+        }, 2000);
+      }
+
+      async function startQrLogin(field) {
+        const provider = field === "SklandToken" ? "skland" : "miyoushe";
+        resetCredentialLogin();
+        const session = qrSession;
+        manageLogin.value = { kind: "qr", field, provider };
+        qrStatus.value = "loading";
+        qrStatusText.value = t(props.panel, "panel.accounts.qrGenerating", "正在生成二维码…");
+        qrLoading.value = true;
+        try {
+          const data = await api("POST", "/token/qr/create", { provider });
+          if (session !== qrSession) return;
+          qrTicket.value = String(data.ticket || "");
+          qrDevice.value = String(data.device || "");
+          qrUrl.value = String(data.qr_url || "");
+          if (!qrTicket.value || !qrUrl.value) {
+            throw new Error(t(props.panel, "panel.accounts.qrCreateMissing", "二维码服务没有返回完整信息"));
+          }
+          qrStatus.value = "waiting";
+          qrStatusText.value = t(props.panel, "panel.accounts.qrWaiting", "请使用对应社区 App 扫码");
+          scheduleQrPoll(session);
+        } catch (error) {
+          if (session !== qrSession) return;
+          qrStatus.value = "error";
+          qrStatusText.value = messageOf(error) || t(props.panel, "panel.accounts.qrFailed", "二维码获取失败");
+        } finally {
+          if (session === qrSession) qrLoading.value = false;
+        }
+      }
+
+      async function pollQrLogin(session) {
+        if (session !== qrSession || !manageLogin.value || !qrTicket.value) return;
+        if (qrPolling) {
+          scheduleQrPoll(session);
+          return;
+        }
+        qrPolling = true;
+        try {
+          const data = await api("POST", "/token/qr/check", {
+            provider: manageLogin.value.provider,
+            ticket: qrTicket.value,
+            device: qrDevice.value,
+          });
+          if (session !== qrSession || !manageLogin.value) return;
+          const status = String(data.status || "");
+          if (status === "Init") {
+            qrStatus.value = "waiting";
+            qrStatusText.value = t(props.panel, "panel.accounts.qrWaiting", "请使用对应社区 App 扫码");
+            scheduleQrPoll(session);
+            return;
+          }
+          if (status === "Scanned") {
+            qrStatus.value = "scanned";
+            qrStatusText.value = t(props.panel, "panel.accounts.qrScanned", "已扫码，请在手机上确认");
+            scheduleQrPoll(session);
+            return;
+          }
+          if (status === "Confirmed") {
+            await completeQrLogin(session, data);
+            return;
+          }
+          qrUrl.value = "";
+          qrStatus.value = status === "Expired" ? "expired" : "error";
+          qrStatusText.value = data.message || (status === "Canceled"
+            ? t(props.panel, "panel.accounts.qrCanceled", "扫码登录已取消")
+            : status === "Expired"
+              ? t(props.panel, "panel.accounts.qrExpired", "二维码已失效，请重新获取")
+              : t(props.panel, "panel.accounts.qrFailed", "二维码获取失败"));
+        } catch (error) {
+          if (session !== qrSession) return;
+          qrStatusText.value = messageOf(error) || t(props.panel, "panel.accounts.qrRetrying", "网络波动，正在重试…");
+          scheduleQrPoll(session);
+        } finally {
+          if (session === qrSession) qrPolling = false;
+        }
+      }
+
+      async function completeQrLogin(session, data) {
+        const login = manageLogin.value;
+        if (!login || session !== qrSession) return;
+        const credential = login.provider === "skland"
+          ? String(data.scan_code || "")
+          : String(data.cookies_str || "");
+        if (!credential) {
+          qrStatus.value = "error";
+          qrStatusText.value = t(props.panel, "panel.accounts.qrNoCredential", "扫码成功，但没有拿到可用凭据，请重新获取");
+          return;
+        }
+        qrStatus.value = "saving";
+        qrStatusText.value = t(props.panel, "panel.accounts.qrSaving", "正在保存凭据…");
+        qrSaving.value = true;
+        try {
+          const saved = await api("POST", "/token/qr/save", {
+            accountUid: managedUid.value,
+            provider: login.provider,
+            credential,
+          });
+          if (session !== qrSession) return;
+          updateManagedToken(login.field, "");
+          await loadAccounts();
+          qrStatus.value = "done";
+          qrStatusText.value = saved.message || t(props.panel, "panel.accounts.loginSuccess", "Token 已获取并保存");
+          notify(qrStatusText.value);
+          setTimeout(() => {
+            if (session === qrSession) resetCredentialLogin();
+          }, 900);
+        } catch (error) {
+          if (session !== qrSession) return;
+          qrStatus.value = "error";
+          qrStatusText.value = messageOf(error) || t(props.panel, "panel.accounts.loginFailed", "获取 Token 失败");
+        } finally {
+          if (session === qrSession) qrSaving.value = false;
+        }
+      }
+
+      function retryQrLogin() {
+        const field = manageLogin.value?.field;
+        if (field) void startQrLogin(field);
+      }
+
+      async function submitPasswordLogin() {
+        const account = managedAccount.value;
+        if (!account) return;
+        const phone = passwordPhone.value.trim();
+        const password = passwordValue.value;
+        if (!phone || !password) {
+          loginError.value = t(props.panel, "panel.accounts.passwordRequired", "请填写账号和密码");
+          return;
+        }
+        passwordLoading.value = true;
+        loginError.value = "";
+        try {
+          const saved = await api("POST", "/token/password/login", {
+            accountUid: account.uid,
+            phone,
+            password,
+          });
+          updateManagedToken("TaygedoToken", "");
+          await loadAccounts();
+          notify(saved.message || t(props.panel, "panel.accounts.loginSuccess", "Token 已获取并保存"));
+          resetCredentialLogin();
+        } catch (error) {
+          loginError.value = messageOf(error) || t(props.panel, "panel.accounts.loginFailed", "获取 Token 失败");
+        } finally {
+          passwordLoading.value = false;
+        }
+      }
+
+      function updateSmsPhone(value) {
+        smsPhone.value = value;
+        if (smsSessionPhone.value && value.trim() !== smsSessionPhone.value) {
+          smsSession.value = "";
+          smsSessionPhone.value = "";
+          smsCode.value = "";
+          smsNotice.value = "";
+        }
+      }
+
+      async function sendSmsLoginCode() {
+        const account = managedAccount.value;
+        if (!account || smsSending.value) return;
+        const phone = smsPhone.value.trim();
+        if (!/^1[3-9]\d{9}$/.test(phone)) {
+          loginError.value = t(props.panel, "panel.accounts.phoneInvalid", "手机号格式不对");
+          return;
+        }
+        smsSending.value = true;
+        loginError.value = "";
+        smsNotice.value = "";
+        try {
+          let sessionId = smsSession.value;
+          if (!sessionId) {
+            const opened = await api("POST", "/token/login/open", {
+              accountUid: account.uid,
+              phone,
+            });
+            if (smsPhone.value.trim() !== phone) return;
+            sessionId = String(opened.sessionId || "");
+            if (!sessionId) throw new Error(t(props.panel, "panel.accounts.smsOpenFailed", "未能开启短信登录"));
+            smsSession.value = sessionId;
+            smsSessionPhone.value = phone;
+          }
+          const sent = await api("POST", "/token/login/send", {
+            sessionId,
+            automatic: true,
+          });
+          smsNotice.value = sent.sent
+            ? (sent.message || t(props.panel, "panel.accounts.smsSent", "验证码已发送，请查收短信"))
+            : (sent.message || t(props.panel, "panel.accounts.smsNotSent", "验证码未发出，请检查云码配置或改用其它方式"));
+          if (sent.sent) notify(smsNotice.value);
+        } catch (error) {
+          loginError.value = messageOf(error) || t(props.panel, "panel.accounts.smsSendFailed", "验证码发送失败");
+        } finally {
+          smsSending.value = false;
+        }
+      }
+
+      async function submitSmsLogin() {
+        if (smsSubmitting.value) return;
+        const sessionId = smsSession.value;
+        const code = smsCode.value.trim();
+        if (!sessionId) {
+          loginError.value = t(props.panel, "panel.accounts.smsSendFirst", "先发送验证码");
+          return;
+        }
+        if (!/^\d{6}$/.test(code)) {
+          loginError.value = t(props.panel, "panel.accounts.smsCodeInvalid", "请输入六位短信验证码");
+          return;
+        }
+        smsSubmitting.value = true;
+        loginError.value = "";
+        try {
+          const saved = await api("POST", "/token/login/submit", {
+            sessionId,
+            code,
+          });
+          updateManagedToken("KuroToken", "");
+          await loadAccounts();
+          notify(saved.message || t(props.panel, "panel.accounts.loginSuccess", "Token 已获取并保存"));
+          resetCredentialLogin();
+        } catch (error) {
+          loginError.value = messageOf(error) || t(props.panel, "panel.accounts.loginFailed", "获取 Token 失败");
+        } finally {
+          smsSubmitting.value = false;
         }
       }
 
@@ -231,6 +632,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           await api("DELETE", `/accounts/${encodeURIComponent(account.uid)}`);
           notify(t(props.panel, "panel.accounts.deleted", "账号已删除"));
+          if (managedUid.value === account.uid) closeManage(true);
           await loadAccounts();
           if (tokenAccount.value === account.uid) tokenAccount.value = "";
           if (gachaAccount.value === account.uid) gachaAccount.value = "";
@@ -401,103 +803,442 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return h("span", { class: ["sf-tag", ok ? "sf-ok" : "sf-bad"] }, status || t(props.panel, "panel.result.failed", "失败"));
       }
 
-      function renderResultTable() {
-        const results = lastResult.value?.results || [];
-        if (!results.length) return h("div", { class: "sf-empty" }, t(props.panel, "panel.result.empty", "暂无签到结果"));
-        return h("div", { class: "sf-table-wrap" }, [
-          h("table", { class: "sf-table" }, [
-            h("thead", {}, [
-              h("tr", {}, ["platform", "account", "game", "status", "reward", "reason"].map(key =>
-                h("th", { key }, t(props.panel, `panel.result.${key}`, key))
-              )),
-            ]),
-            h("tbody", {}, results.map((item, index) =>
-              h("tr", { key: index }, [
-                h("td", {}, item.platform || "-"),
-                h("td", {}, item.account || "-"),
-                h("td", {}, item.game || "-"),
-                h("td", {}, statusTag(item.status)),
-                h("td", {}, item.reward || "-"),
-                h("td", { class: "sf-muted" }, ((item.details || []).map(detail => detail.reason).filter(Boolean).join("；")) || item.reason || ""),
-              ])
-            )),
-          ]),
+      function renderForceCheck() {
+        const hint = t(
+          props.panel,
+          "panel.sign.forceHint",
+          "勾选后会忽略本地“今天已签到”的记录，重新执行一轮签到；已签到的平台仍会返回“已签到”，不会重复领取奖励。",
+        );
+        return h("label", { class: "sf-check sf-check-tip", "data-tooltip": hint }, [
+          h("input", { type: "checkbox", checked: forceSign.value, onChange: event => { forceSign.value = event.target.checked; } }),
+          h("span", {}, t(props.panel, "panel.sign.force", "强制重签")),
+          h("span", { class: "sf-info", "aria-hidden": "true" }, "?"),
         ]);
       }
 
+      function resultReason(item) {
+        return ((item.details || []).map(detail => detail.reason).filter(Boolean).join("；")) || item.reason || "";
+      }
+
+      function formatResultTime(value) {
+        if (!value) return "";
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return String(value);
+        return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+      }
+
+      function renderResults() {
+        const results = lastResult.value?.results || [];
+        if (!results.length) return h("div", { class: "sf-empty" }, t(props.panel, "panel.result.empty", "暂无签到结果"));
+        const groups = new Map();
+        for (const item of results) {
+          const key = item.platform || t(props.panel, "panel.result.ungrouped", "未分组");
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(item);
+        }
+        const finishedAt = formatResultTime(lastResult.value?.finishedAt);
+        return h("div", { class: "sf-result-list" }, [...groups.entries()].map(([platform, items], groupIndex) => {
+          const failed = items.filter(item => !["成功", "已签到", "跳过"].includes(item.status)).length;
+          const hasSkip = items.some(item => item.status === "跳过");
+          const summaryLabel = failed
+            ? t(props.panel, "panel.result.groupFailed", "{count} 项失败").replace("{count}", String(failed))
+            : hasSkip
+              ? t(props.panel, "panel.result.groupDone", "全部完成")
+              : t(props.panel, "panel.result.groupOk", "全部成功");
+          return h("article", { class: "sf-result-card", key: `${platform}-${groupIndex}` }, [
+            h("div", { class: "sf-result-head" }, [
+              h("div", { class: "sf-result-title" }, [
+                h("strong", { class: "sf-result-game" }, platform),
+                h("span", { class: "sf-result-platform" }, `${items.length} ${t(props.panel, "panel.result.count", "条签到结果")}`),
+              ]),
+              h("span", { class: ["sf-tag", failed ? "sf-bad" : "sf-ok"] }, summaryLabel),
+            ]),
+            h("div", { class: "sf-result-rows" }, items.map((item, index) => {
+              const ok = item.status === "成功" || item.status === "已签到";
+              const skipped = item.status === "跳过";
+              const reason = resultReason(item);
+              return h("div", { class: "sf-result-row", key: index }, [
+                h("span", { class: ["sf-result-check", ok ? "sf-check-ok" : skipped ? "sf-check-skip" : "sf-check-bad"] }, ok ? "✓" : skipped ? "–" : "!"),
+                h("div", { class: "sf-result-main" }, [
+                  h("div", { class: "sf-result-row-head" }, [
+                    h("strong", { class: "sf-result-row-title" }, item.game || "-"),
+                    statusTag(item.status),
+                  ]),
+                  h("div", { class: "sf-result-sub" }, item.account || "-"),
+                  h("div", { class: "sf-result-meta-line" }, [
+                    item.reward ? h("span", { class: "sf-result-reward" }, `${t(props.panel, "panel.result.reward", "奖励")} ${item.reward}`) : null,
+                    finishedAt ? h("span", { class: "sf-result-time" }, `${t(props.panel, "panel.result.executedAt", "执行于")} ${finishedAt}`) : null,
+                  ]),
+                  reason ? h("div", { class: "sf-result-reason" }, reason) : null,
+                ]),
+              ]);
+            })),
+          ]);
+        }));
+      }
+
       function renderAccount(account) {
-        const draft = ensureDraft(account);
         const configured = Array.isArray(account.configured) ? account.configured : [];
         const initials = String(account.name || "S").trim().slice(0, 1).toUpperCase();
+        const credentialSummary = t(props.panel, "panel.accounts.credentialSummary", "{configured}/{total} 项凭据")
+          .replace("{configured}", String(configured.length))
+          .replace("{total}", String(credentialFields.value.length));
         return h("article", { class: "sf-account-card", key: account.uid }, [
           h("div", { class: "sf-account-head" }, [
             h("div", { class: "sf-account-avatar" }, initials),
             h("div", { class: "sf-account-identity" }, [
-              h("input", {
-                class: "sf-input sf-name",
-                value: draft.name ?? account.name,
-                disabled: !editable.value,
-                onInput: event => setDraft(account, "name", event.target.value),
-              }),
+              h("div", { class: "sf-account-name-line" }, [
+                h("span", { class: "sf-account-name" }, account.name || t(props.panel, "panel.accounts.unnamed", "未命名账号")),
+                account.enabled ? null : h("span", { class: "sf-tag sf-tag-muted" }, t(props.panel, "panel.accounts.disabled", "已停用")),
+              ]),
               h("div", { class: "sf-account-meta" }, [
                 h("span", {}, `${t(props.panel, "panel.accounts.lastSigned", "最近签到")} ${account.lastSignedOn || t(props.panel, "panel.accounts.never", "从未")}`),
                 h("span", { class: "sf-meta-dot" }),
-                h("span", { class: "sf-mono" }, `UID ${account.uid}`),
+                h("span", {}, credentialSummary),
               ]),
             ]),
             h("label", { class: "sf-switch" }, [
               h("input", {
                 type: "checkbox",
-                checked: Boolean(draft.enabled),
-                disabled: !editable.value,
-                onChange: event => setDraft(account, "enabled", event.target.checked),
+                checked: Boolean(account.enabled),
+                disabled: !editable.value || togglingUid.value === account.uid,
+                onChange: event => toggleAccount(account, event.target.checked),
               }),
               h("span", { class: "sf-switch-track" }),
               h("span", { class: "sf-switch-label" }, t(props.panel, "panel.accounts.enabled", "启用")),
             ]),
             editable.value ? h("div", { class: "sf-account-actions" }, [
-              h("button", { class: "sf-btn sf-btn-ghost", onClick: () => saveAccount(account) }, t(props.panel, "panel.common.save", "保存")),
-              h("button", { class: "sf-btn sf-btn-danger-ghost", onClick: () => removeAccount(account) }, t(props.panel, "panel.common.delete", "删除")),
+              h("button", { class: "sf-btn sf-btn-ghost", onClick: () => openManage(account) }, t(props.panel, "panel.accounts.manage", "管理账号")),
             ]) : null,
           ]),
-          h("div", { class: "sf-account-badges" }, credentialFields.value.map(item =>
+          h("div", { class: "sf-account-badges" }, prioritizeConfiguredFields(credentialFields.value, configured).map(item =>
             h("span", { class: ["sf-tag", configured.includes(item.field) ? "sf-ok" : "sf-tag-muted"], key: item.field }, [
               h("span", { class: "sf-dot" }),
               labelFor(item.field),
             ])
           )),
-          editable.value ? h("details", { class: "sf-credentials" }, [
-            h("summary", {}, [
-              h("span", {}, t(props.panel, "panel.accounts.credentials", "凭据与设备")),
-              h("span", { class: "sf-summary-count" }, `${configured.length}/${credentialFields.value.length}`),
+        ]);
+      }
+
+      function renderManageDrawer() {
+        const account = managedAccount.value;
+        const draft = managedDraft.value;
+        if (!account || !draft) return null;
+        const configured = new Set(account.configured || []);
+        const total = credentialFields.value.length;
+        const countText = t(props.panel, "panel.accounts.configuredCount", "{count}/{total} 已配置")
+          .replace("{count}", String(managedConfiguredCount.value))
+          .replace("{total}", String(total));
+        return h("div", { class: "sf-drawer-mask", onClick: () => closeManage() }, [
+          h("aside", {
+            class: "sf-drawer",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-label": t(props.panel, "panel.accounts.manage", "管理账号"),
+            onClick: event => event.stopPropagation(),
+          }, [
+            h("header", { class: "sf-drawer-head" }, [
+              h("div", {}, [
+                h("span", { class: "sf-eyebrow" }, "ACCOUNT"),
+                h("h3", { class: "sf-drawer-title" }, t(props.panel, "panel.accounts.manage", "管理账号")),
+                h("p", { class: "sf-drawer-sub" }, account.name || t(props.panel, "panel.accounts.unnamed", "未命名账号")),
+              ]),
+              h("button", {
+                class: "sf-drawer-close",
+                type: "button",
+                "aria-label": t(props.panel, "panel.common.cancel", "取消"),
+                onClick: () => closeManage(),
+              }, "×"),
             ]),
-            h("div", { class: "sf-grid" }, credentialFields.value.map(item => {
-              const actions = actionsFor(item.field);
-              return h("label", { class: "sf-field", key: item.field }, [
-                h("span", { class: "sf-field-label" }, [
-                  labelFor(item.field),
-                  actions.length ? h("span", { class: "sf-muted sf-small" }, ` · ${actions.join(" / ")}`) : null,
-                ]),
+            h("div", { class: "sf-drawer-body" }, [
+              h("label", { class: "sf-field" }, [
+                h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.accountName", "账号名称")),
                 h("input", {
                   class: "sf-input",
-                  type: "password",
-                  placeholder: configured.includes(item.field)
-                    ? t(props.panel, "panel.accounts.keepBlank", "已配置，留空不修改")
-                    : t(props.panel, "panel.accounts.tokenPlaceholder", "粘贴凭据"),
-                  onInput: event => setTokenDraft(account, item.field, event.target.value),
+                  value: draft.name,
+                  maxlength: 40,
+                  disabled: manageSaving.value,
+                  onInput: event => updateManagedField("name", event.target.value),
                 }),
-              ]);
-            }).concat([
-              h("label", { class: "sf-field", key: "device-id" }, [
-                h("span", {}, t(props.panel, "panel.accounts.deviceId", "米游社设备 ID")),
-                h("input", { class: "sf-input", placeholder: t(props.panel, "panel.accounts.keepBlankShort", "留空不修改"), onInput: event => setDraft(account, "deviceId", event.target.value) }),
               ]),
-              h("label", { class: "sf-field", key: "device-fp" }, [
-                h("span", {}, t(props.panel, "panel.accounts.deviceFp", "米游社设备指纹")),
-                h("input", { class: "sf-input", placeholder: t(props.panel, "panel.accounts.keepBlankShort", "留空不修改"), onInput: event => setDraft(account, "deviceFp", event.target.value) }),
+              h("section", { class: "sf-drawer-section" }, [
+                h("div", { class: "sf-drawer-section-head" }, [
+                  h("strong", {}, t(props.panel, "panel.accounts.credentialsSection", "平台凭据")),
+                  h("span", { class: "sf-muted sf-small" }, countText),
+                ]),
+                ...orderedCredentialFields().map(item => {
+                  const loginKind = credentialLoginKind(item.field);
+                  return h("div", { class: "sf-field", key: item.field }, [
+                    h("div", { class: "sf-field-head" }, [
+                      h("span", { class: "sf-field-label" }, labelFor(item.field)),
+                      loginKind
+                        ? h("button", {
+                            class: "sf-login-link",
+                            type: "button",
+                            disabled: manageSaving.value,
+                            onClick: () => openCredentialLogin(item.field),
+                          }, [
+                            loginKind === "qr" ? h("span", { class: "sf-login-icon", innerHTML: LOGIN_ICONS.qr }) : null,
+                            credentialLoginLabel(item.field),
+                          ])
+                        : h("span", { class: "sf-login-manual" }, credentialLoginLabel(item.field)),
+                    ]),
+                    h("div", { class: "sf-token-input-wrap" }, [
+                      h("input", {
+                        class: "sf-input",
+                        type: revealedTokens.value[item.field] ? "text" : "password",
+                        value: draft.tokens?.[item.field] || "",
+                        placeholder: configured.has(item.field)
+                          ? t(props.panel, "panel.accounts.keepBlank", "已配置，留空不修改")
+                          : t(props.panel, "panel.accounts.tokenPlaceholder", "粘贴凭据"),
+                        disabled: manageSaving.value,
+                        onInput: event => updateManagedToken(item.field, event.target.value),
+                      }),
+                      h("button", {
+                        class: "sf-token-eye",
+                        type: "button",
+                        title: revealedTokens.value[item.field]
+                          ? t(props.panel, "panel.accounts.hideCredential", "隐藏凭据")
+                          : t(props.panel, "panel.accounts.showCredential", "显示凭据"),
+                        disabled: manageSaving.value,
+                        innerHTML: revealedTokens.value[item.field] ? LOGIN_ICONS.eyeOff : LOGIN_ICONS.eye,
+                        onClick: () => toggleTokenVisibility(item.field),
+                      }),
+                    ]),
+                  ]);
+                }),
               ]),
-            ])),
-          ]) : null,
+              h("section", { class: "sf-drawer-section" }, [
+                h("div", { class: "sf-drawer-section-head" }, [
+                  h("strong", {}, t(props.panel, "panel.accounts.deviceSection", "设备信息")),
+                  h("span", { class: "sf-muted sf-small" }, t(props.panel, "panel.accounts.deviceHint", "选填，留空不修改")),
+                ]),
+                h("label", { class: "sf-field" }, [
+                  h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.deviceId", "米游社设备 ID")),
+                  h("input", {
+                    class: "sf-input",
+                    value: draft.deviceId,
+                    disabled: manageSaving.value,
+                    onInput: event => updateManagedField("deviceId", event.target.value),
+                  }),
+                ]),
+                h("label", { class: "sf-field" }, [
+                  h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.deviceFp", "米游社设备指纹")),
+                  h("input", {
+                    class: "sf-input",
+                    value: draft.deviceFp,
+                    disabled: manageSaving.value,
+                    onInput: event => updateManagedField("deviceFp", event.target.value),
+                  }),
+                ]),
+              ]),
+              h("div", { class: "sf-drawer-note" }, [
+                h("span", { class: "sf-drawer-note-icon" }, "!"),
+                h("div", {}, [
+                  h("strong", { class: "sf-drawer-note-title" }, t(props.panel, "panel.accounts.disclaimerTitle", "账密获取 Token 免责声明")),
+                  h("p", {}, t(props.panel, "panel.accounts.disclaimerBody", "账号密码与登录凭据仅保存在本机，用于向对应游戏社区发起签到与便笺查询，不会上传到任何第三方服务。账密登录属于社区非官方渠道，可能出现凭据失效或触发风控，请自行评估后使用。")),
+                ]),
+              ]),
+            ]),
+            h("footer", { class: "sf-drawer-foot" }, [
+              h("button", {
+                class: "sf-btn sf-btn-danger-ghost",
+                type: "button",
+                disabled: manageSaving.value,
+                onClick: () => { closeManage(true); removeAccount(account); },
+              }, t(props.panel, "panel.common.delete", "删除")),
+              h("div", { class: "sf-drawer-foot-actions" }, [
+                h("button", { class: "sf-btn", type: "button", disabled: manageSaving.value, onClick: () => closeManage() }, t(props.panel, "panel.common.cancel", "取消")),
+                h("button", { class: "sf-btn sf-primary", type: "button", disabled: manageSaving.value, onClick: saveManagedAccount },
+                  manageSaving.value ? t(props.panel, "panel.common.saving", "保存中…") : t(props.panel, "panel.common.save", "保存")),
+              ]),
+            ]),
+          ]),
+        ]);
+      }
+
+      function renderQrLogin() {
+        const status = qrStatus.value;
+        const showQr = qrUrl.value && status !== "error" && status !== "expired";
+        return h("div", { class: "sf-qr-login" }, [
+          h("div", { class: "sf-qr-frame" }, [
+            showQr
+              ? (QRCode
+                  ? h(QRCode, { value: qrUrl.value, size: 220, bordered: false })
+                  : h("div", { class: "sf-qr-fallback" }, qrUrl.value))
+              : h("div", { class: "sf-qr-placeholder" },
+                  qrLoading.value
+                    ? t(props.panel, "panel.accounts.qrGenerating", "正在生成二维码…")
+                    : status === "expired"
+                      ? t(props.panel, "panel.accounts.qrExpired", "二维码已失效，请重新获取")
+                      : t(props.panel, "panel.accounts.qrFailed", "二维码获取失败")),
+          ]),
+          h("div", { class: ["sf-login-status", `sf-login-status-${status}`] }, qrStatusText.value),
+          h("p", { class: "sf-login-hint" }, t(props.panel, "panel.accounts.qrHint", "使用对应社区 App 扫码，并在手机上确认登录。")),
+          status === "expired" || status === "error"
+            ? h("button", {
+                class: "sf-btn sf-primary",
+                type: "button",
+                disabled: qrLoading.value || qrSaving.value,
+                onClick: retryQrLogin,
+              }, t(props.panel, "panel.accounts.qrRetry", "重新获取"))
+            : null,
+          h("div", { class: "sf-login-actions" }, [
+            h("button", {
+              class: "sf-btn",
+              type: "button",
+              disabled: qrSaving.value,
+              onClick: resetCredentialLogin,
+            }, t(props.panel, "panel.common.cancel", "取消")),
+          ]),
+        ]);
+      }
+
+      function renderPasswordLogin() {
+        return h("div", { class: "sf-login-form" }, [
+          h("p", { class: "sf-login-hint" }, t(props.panel, "panel.accounts.passwordHint", "账号密码只用于本次换取 Token，不会保存密码。")),
+          h("label", { class: "sf-field" }, [
+            h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.passwordPhone", "手机号 / 账号")),
+            h("input", {
+              class: "sf-input",
+              value: passwordPhone.value,
+              autocomplete: "username",
+              disabled: passwordLoading.value,
+              onInput: event => { passwordPhone.value = event.target.value; },
+            }),
+          ]),
+          h("label", { class: "sf-field" }, [
+            h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.passwordValue", "密码")),
+            h("input", {
+              class: "sf-input",
+              type: "password",
+              value: passwordValue.value,
+              autocomplete: "current-password",
+              disabled: passwordLoading.value,
+              onInput: event => { passwordValue.value = event.target.value; },
+            }),
+          ]),
+          loginError.value ? h("div", { class: "sf-login-error" }, loginError.value) : null,
+          h("div", { class: "sf-login-actions" }, [
+            h("button", {
+              class: "sf-btn",
+              type: "button",
+              disabled: passwordLoading.value,
+              onClick: resetCredentialLogin,
+            }, t(props.panel, "panel.common.cancel", "取消")),
+            h("button", {
+              class: "sf-btn sf-primary",
+              type: "button",
+              disabled: passwordLoading.value || !passwordPhone.value.trim() || !passwordValue.value,
+              onClick: submitPasswordLogin,
+            }, passwordLoading.value
+              ? t(props.panel, "panel.accounts.loggingIn", "登录中…")
+              : t(props.panel, "panel.accounts.passwordSubmit", "登录并保存")),
+          ]),
+        ]);
+      }
+
+      function renderSmsLogin() {
+        const phone = smsPhone.value.trim();
+        const phoneValid = /^1[3-9]\d{9}$/.test(phone);
+        const codeValid = /^\d{6}$/.test(smsCode.value.trim());
+        return h("div", { class: "sf-login-form" }, [
+          h("p", { class: "sf-login-hint" }, t(props.panel, "panel.accounts.smsHint", "先发送验证码，再输入收到的六位验证码。")),
+          h("label", { class: "sf-field" }, [
+            h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.smsPhone", "手机号")),
+            h("div", { class: "sf-sms-row" }, [
+              h("input", {
+                class: "sf-input",
+                value: smsPhone.value,
+                maxlength: 11,
+                inputmode: "numeric",
+                disabled: smsSending.value || smsSubmitting.value,
+                onInput: event => updateSmsPhone(event.target.value),
+              }),
+              h("button", {
+                class: "sf-btn",
+                type: "button",
+                disabled: !phoneValid || smsSending.value || smsSubmitting.value,
+                onClick: sendSmsLoginCode,
+              }, smsSending.value
+                ? t(props.panel, "panel.accounts.smsSending", "发送中…")
+                : smsSession.value
+                  ? t(props.panel, "panel.accounts.smsResend", "重新发送")
+                  : t(props.panel, "panel.accounts.smsSend", "发送验证码")),
+            ]),
+          ]),
+          h("label", { class: "sf-field" }, [
+            h("span", { class: "sf-field-label" }, t(props.panel, "panel.accounts.smsCode", "短信验证码")),
+            h("input", {
+              class: "sf-input",
+              value: smsCode.value,
+              maxlength: 6,
+              inputmode: "numeric",
+              disabled: smsSending.value || smsSubmitting.value,
+              onInput: event => { smsCode.value = event.target.value; },
+            }),
+          ]),
+          smsNotice.value ? h("div", { class: "sf-login-note" }, smsNotice.value) : null,
+          loginError.value ? h("div", { class: "sf-login-error" }, loginError.value) : null,
+          h("div", { class: "sf-login-actions" }, [
+            h("button", {
+              class: "sf-btn",
+              type: "button",
+              disabled: smsSubmitting.value,
+              onClick: resetCredentialLogin,
+            }, t(props.panel, "panel.common.cancel", "取消")),
+            h("button", {
+              class: "sf-btn sf-primary",
+              type: "button",
+              disabled: !codeValid || !smsSession.value || smsSubmitting.value,
+              onClick: submitSmsLogin,
+            }, smsSubmitting.value
+              ? t(props.panel, "panel.accounts.loggingIn", "登录中…")
+              : t(props.panel, "panel.accounts.smsSubmit", "提交并保存")),
+          ]),
+        ]);
+      }
+
+      function renderCredentialLogin() {
+        const login = manageLogin.value;
+        if (!login) return null;
+        const title = login.kind === "qr"
+          ? t(props.panel, "panel.accounts.qrTitle", "扫码获取 Token")
+          : login.kind === "password"
+            ? t(props.panel, "panel.accounts.passwordTitle", "账密获取 Token")
+            : t(props.panel, "panel.accounts.smsTitle", "短信获取 Token");
+        return h("div", {
+          class: "sf-login-mask",
+          onClick: () => {
+            if (!qrSaving.value && !passwordLoading.value && !smsSubmitting.value) resetCredentialLogin();
+          },
+        }, [
+          h("section", {
+            class: "sf-login-dialog",
+            role: "dialog",
+            "aria-modal": "true",
+            onClick: event => event.stopPropagation(),
+          }, [
+            h("header", { class: "sf-login-head" }, [
+              h("div", {}, [
+                h("span", { class: "sf-eyebrow" }, "TOKEN"),
+                h("h3", { class: "sf-login-title" }, title),
+                h("p", { class: "sf-login-sub" }, `${labelFor(login.field)} · ${t(props.panel, "panel.accounts.loginSub", "获取并写回当前账号")}`),
+              ]),
+              h("button", {
+                class: "sf-drawer-close",
+                type: "button",
+                disabled: qrSaving.value || passwordLoading.value || smsSubmitting.value,
+                onClick: resetCredentialLogin,
+              }, "×"),
+            ]),
+            h("div", { class: "sf-login-body" },
+              login.kind === "qr"
+                ? renderQrLogin()
+                : login.kind === "password"
+                  ? renderPasswordLogin()
+                  : renderSmsLogin()),
+          ]),
         ]);
       }
 
@@ -510,7 +1251,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             ]),
             h("span", { class: "sf-pill" }, t(props.panel, "panel.config.badge", "自动运行")),
           ]),
-          h(globalThis.__AUTO_MAS_HOST__.blocks.DeclarativeGroup, { panel: props.panel, groups: ["Sign", "Cache"] }),
+          h(globalThis.__AUTO_MAS_HOST__.blocks.DeclarativeGroup, { panel: props.panel, groups: ["Sign"] }),
         ]);
       }
 
@@ -539,7 +1280,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("span", { class: "sf-coach-icon" }, "i"),
             h("div", {}, [
               h("strong", {}, t(props.panel, "panel.coin.title", "米游币每日任务")),
-              h("p", {}, t(props.panel, "panel.coin.hint", "开启「签到米游币」后，米游社签到会顺带完成讨论区签到、阅读、点赞与分享任务；失败只作为可选结果展示，不影响游戏签到完成判定。")),
+              h("p", {}, t(props.panel, "panel.coin.hint", "米游币每日任务已默认随米游社签到执行；失败只作为可选结果展示，不影响游戏签到完成判定。")),
             ]),
           ]),
         ]);
@@ -575,10 +1316,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 h("h3", { class: "sf-card-title" }, t(props.panel, "panel.sign.title", "立即签到")),
               ]),
               h("div", { class: "sf-sign-actions" }, [
-                editable.value ? h("label", { class: "sf-check" }, [
-                  h("input", { type: "checkbox", checked: forceSign.value, onChange: event => { forceSign.value = event.target.checked; } }),
-                  h("span", {}, t(props.panel, "panel.sign.force", "强制重签")),
-                ]) : null,
+                editable.value ? renderForceCheck() : null,
                 editable.value ? h("button", { class: "sf-btn sf-primary", disabled: signing.value, onClick: runSign }, signing.value ? t(props.panel, "panel.sign.running", "签到中…") : t(props.panel, "panel.sign.run", "开始签到")) : null,
               ]),
             ]),
@@ -587,7 +1325,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               h("span", { class: "sf-summary-chip sf-summary-ok" }, `${t(props.panel, "panel.sign.ok", "成功")} ${resultSummary.value.ok}`),
               h("span", { class: "sf-summary-chip sf-summary-bad" }, `${t(props.panel, "panel.sign.failed", "失败")} ${resultSummary.value.failed}`),
             ]),
-            renderResultTable(),
+            renderResults(),
           ]),
         ]);
       }
@@ -719,7 +1457,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ]),
           h("div", { class: "sf-card" }, [
             h("div", { class: "sf-card-title" }, t(props.panel, "panel.result.title", "最近签到结果")),
-            renderResultTable(),
+            renderResults(),
           ]),
         ]);
       }
@@ -737,29 +1475,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function renderContent() {
         if (!isSettings.value) return renderTools();
-        if (activeTab.value === "sign") return h("div", { class: "sf-stack" }, [
-          h("section", { class: "sf-card sf-sign-card" }, [
-            h("div", { class: "sf-section-head" }, [
-              h("div", {}, [
-                h("span", { class: "sf-eyebrow" }, "SIGN RUN"),
-                h("h3", { class: "sf-card-title" }, t(props.panel, "panel.sign.title", "立即签到")),
-              ]),
-              h("div", { class: "sf-sign-actions" }, [
-                editable.value ? h("label", { class: "sf-check" }, [
-                  h("input", { type: "checkbox", checked: forceSign.value, onChange: event => { forceSign.value = event.target.checked; } }),
-                  h("span", {}, t(props.panel, "panel.sign.force", "强制重签")),
-                ]) : null,
-                editable.value ? h("button", { class: "sf-btn sf-primary", disabled: signing.value, onClick: runSign }, signing.value ? t(props.panel, "panel.sign.running", "签到中…") : t(props.panel, "panel.sign.run", "开始签到")) : null,
-              ]),
-            ]),
-            h("div", { class: "sf-result-summary" }, [
-              h("span", { class: "sf-summary-chip" }, `${t(props.panel, "panel.sign.total", "结果")} ${resultSummary.value.total}`),
-              h("span", { class: "sf-summary-chip sf-summary-ok" }, `${t(props.panel, "panel.sign.ok", "成功")} ${resultSummary.value.ok}`),
-              h("span", { class: "sf-summary-chip sf-summary-bad" }, `${t(props.panel, "panel.sign.failed", "失败")} ${resultSummary.value.failed}`),
-            ]),
-            renderResultTable(),
-          ]),
-        ]);
         if (activeTab.value === "notes") return renderNotesTab();
         if (activeTab.value === "gacha") return renderGachaTab();
         if (activeTab.value === "token") return renderTokenTab();
@@ -775,7 +1490,6 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       return () => {
         const tabs = [
           ["accounts", "panel.tabs.accounts", "账号与设置"],
-          ["sign", "panel.tabs.sign", "签到结果"],
           ["notes", "panel.tabs.notes", "便笺"],
           ["gacha", "panel.tabs.gacha", "抽卡"],
           ["token", "panel.tabs.token", "Token"],
@@ -803,6 +1517,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           !editable.value && isSettings.value ? h("div", { class: "sf-muted" }, t(props.panel, "panel.locked", "当前页面只读。")) : null,
           isSettings.value ? h("nav", { class: "sf-tabs" }, tabs.map(([id, key, fallback]) => renderTabButton(id, t(props.panel, key, fallback)))) : null,
           h("main", { class: "sf-content" }, renderContent()),
+          managedAccount.value ? renderManageDrawer() : null,
+          manageLogin.value ? renderCredentialLogin() : null,
         ]);
       };
     },

@@ -53,7 +53,7 @@ __all__ = ["ActivityCollector"]
 
 logger = get_logger("游戏社区活动")
 
-_ACTIVITY_CACHE_SECONDS = 300.0
+_ACTIVITY_CACHE_SECONDS = 240.0
 _ACTIVITY_RETRY_SECONDS = 30.0
 type _ActivityCacheKey = tuple[int, str]
 

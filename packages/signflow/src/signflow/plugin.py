@@ -65,9 +65,8 @@ class Plugin(ExtensionPlugin):
         self._facade = CommunityFacade(self._note_cache_ttl)
         self._sign = SignFacade(
             self._facade,
-            coin_enabled=lambda: bool(
-                getattr(getattr(self.config, "Sign", None), "MiyousheCoin", True)
-            ),
+            # 设置页已移除「签到米游币」开关，米游币每日任务固定启用。
+            coin_enabled=lambda: True,
         )
         self._reports = ReportStore()
         self._scheduler = SignScheduler(self)
@@ -88,13 +87,14 @@ class Plugin(ExtensionPlugin):
         )
 
     def _note_cache_ttl(self) -> float:
-        """读取本插件配置里的便笺缓存有效期（秒）。
+        """读取便笺缓存有效期（秒），未配置时默认 240 秒。
 
-        便笺缓存由 `signflow-notes` 持有，但缓存策略属于核心插件的配置面，
-        所以由核心把配置值经门面交给它，避免两边各存一份默认值。
+        便笺缓存由 `signflow-notes` 持有，缓存策略属于内部配置；设置页已
+        移除该项，核心仍按配置值经门面转交，保证旧配置可兼容读取。
         """
 
-        return float(self.config.Cache.ActivityTtlSeconds)
+        cache = getattr(self.config, "Cache", None)
+        return float(getattr(cache, "ActivityTtlSeconds", 240))
 
     def community(self) -> CommunityFacade:
         """返回社区账号与凭据门面，供附属插件取用。
