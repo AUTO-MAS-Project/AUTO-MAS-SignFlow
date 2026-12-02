@@ -162,9 +162,7 @@ def _generate_ds(body: str = "") -> str:
 class _BbsClient:
     """一次米游币任务运行使用的米游社 App 端会话。"""
 
-    def __init__(
-        self, session: MiyousheSession, *, proxy: str | None = None
-    ) -> None:
+    def __init__(self, session: MiyousheSession, *, proxy: str | None = None) -> None:
         self._session = session
         self._cookie = "; ".join(
             f"{key}={value}"
@@ -206,9 +204,7 @@ class _BbsClient:
         payload: Mapping[str, object] | None = None,
     ) -> Mapping[str, object]:
         body = (
-            ""
-            if payload is None
-            else json.dumps(dict(payload), separators=(",", ":"))
+            "" if payload is None else json.dumps(dict(payload), separators=(",", ":"))
         )
         method = "POST" if payload is not None else "GET"
         try:
@@ -234,7 +230,9 @@ class _BbsClient:
             data = raw.get("data")
             return data if isinstance(data, Mapping) else {}
         if retcode == 1034:
-            raise VerificationRequired("触发米游社人机验证，请在米游社 App 手动完成验证后重试")
+            raise VerificationRequired(
+                "触发米游社人机验证，请在米游社 App 手动完成验证后重试"
+            )
 
         message = str(raw.get("message") or raw.get("msg") or "未知错误")
         raise ValueError(f"米游社接口返回错误（retcode={retcode}）：{message}")
@@ -253,8 +251,7 @@ async def _sign_in_forums(client: _BbsClient, count: int) -> None:
 
 async def _load_posts(client: _BbsClient) -> list[Mapping[str, object]]:
     data = await client.request(
-        "/post/api/feeds/posts"
-        "?fresh_action=1&gids=2&is_first_initialize=false&last_id="
+        "/post/api/feeds/posts?fresh_action=1&gids=2&is_first_initialize=false&last_id="
     )
     posts = []
     for item in data.get("list") or []:

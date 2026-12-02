@@ -87,6 +87,7 @@ class _Plugin:
         self._send_result = send_result or {}
         self._submit_result = submit_result or {}
         self._error = error
+        self.submit_calls: list[tuple[str, str, str | None]] = []
 
     async def credential_status(self, account_ids=None):
         """返回预置的状态盘点结果。"""
@@ -116,9 +117,10 @@ class _Plugin:
             raise self._error
         return self._send_result
 
-    async def submit_login_code(self, session_id, code):
-        """返回预置的登录结果。"""
+    async def submit_login_code(self, session_id, code, account_uid=None):
+        """返回预置的登录结果，并记录代发参数。"""
 
+        self.submit_calls.append((session_id, code, account_uid))
         if self._error is not None:
             raise self._error
         return self._submit_result
@@ -377,6 +379,24 @@ def test_login_submit_returns_saved_field(monkeypatch) -> None:
     assert result.uid == "a"
     assert result.field == "KuroToken"
     assert result.message == "库街区凭据已保存"
+
+
+def test_login_submit_forwards_account_uid(monkeypatch) -> None:
+    """提交阶段必须把当前账号 UID 传给 Token 插件做二次校验。"""
+
+    plugin = _Plugin(
+        submit_result={"uid": "a", "field": "KuroToken", "message": "库街区凭据已保存"}
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        submit_token_login_code(
+            TokenLoginSubmitIn(sessionId="s1", code="123456", accountUid="a")
+        )
+    )
+
+    assert result.code == 200
+    assert plugin.submit_calls == [("s1", "123456", "a")]
 
 
 def test_login_submit_hides_internal_error(monkeypatch) -> None:

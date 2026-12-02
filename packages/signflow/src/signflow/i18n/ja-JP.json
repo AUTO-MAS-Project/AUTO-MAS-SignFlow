@@ -73,6 +73,7 @@
   "plugins.signflow.panel.accounts.smsSendFailed": "認証コードの送信に失敗しました",
   "plugins.signflow.panel.accounts.smsOpenFailed": "SMS ログインを開始できませんでした",
   "plugins.signflow.panel.accounts.smsSendFirst": "先に認証コードを送信してください",
+  "plugins.signflow.panel.accounts.smsSessionStale": "認証セッションの有効期限が切れました。もう一度コードを送信してください",
   "plugins.signflow.panel.accounts.smsCodeInvalid": "6桁の SMS 認証コードを入力してください",
   "plugins.signflow.panel.accounts.phoneInvalid": "電話番号の形式が正しくありません",
   "plugins.signflow.panel.accounts.loginSuccess": "Token を取得して保存しました",

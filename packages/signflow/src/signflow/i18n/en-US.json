@@ -73,6 +73,7 @@
   "plugins.signflow.panel.accounts.smsSendFailed": "Failed to send code",
   "plugins.signflow.panel.accounts.smsOpenFailed": "Could not start SMS login",
   "plugins.signflow.panel.accounts.smsSendFirst": "Send a code first",
+  "plugins.signflow.panel.accounts.smsSessionStale": "This verification session has expired. Send the code again",
   "plugins.signflow.panel.accounts.smsCodeInvalid": "Enter the six-digit SMS code",
   "plugins.signflow.panel.accounts.phoneInvalid": "Invalid phone number",
   "plugins.signflow.panel.accounts.loginSuccess": "Token obtained and saved",

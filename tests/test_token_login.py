@@ -385,6 +385,30 @@ def test_finish_persists_credential_and_closes_session(monkeypatch) -> None:
     assert len(login_calls) == 1
 
 
+def test_finish_rejects_session_from_other_account(monkeypatch) -> None:
+    """页面切到 B 后提交 A 的会话，必须在落盘前拒绝。"""
+
+    facade = _patch(
+        monkeypatch,
+        accounts=[_Account("a"), _Account("b")],
+    )
+    _stub_sms(monkeypatch)
+    login_calls = _stub_login(monkeypatch, "{kuro}")
+
+    async def _scenario():
+        """用 A 开窗发码，却以 B 的身份提交。"""
+
+        session_id = (await facade.open("a", "13800000000"))["sessionId"]
+        await facade.send(session_id, _verification())
+        with pytest.raises(ValueError, match="不属于当前账号"):
+            await facade.finish(session_id, "123456", "b")
+        facade.close()
+
+    asyncio.run(_scenario())
+    assert _PERSISTED == []
+    assert login_calls == []
+
+
 def test_finish_stops_after_attempt_limit(monkeypatch) -> None:
     """连续输错到上限就要求重新发码，不再打上游接口。"""
 

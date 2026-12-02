@@ -101,7 +101,12 @@ class Plugin(ExtensionPlugin):
 
         return await self._login.send(session_id, verification, automatic=automatic)
 
-    async def submit_login_code(self, session_id: str, code: str) -> dict[str, object]:
+    async def submit_login_code(
+        self,
+        session_id: str,
+        code: str,
+        account_uid: str | None = None,
+    ) -> dict[str, object]:
         """提交短信验证码，成功后把库街区凭据写回账号组。"""
 
-        return await self._login.finish(session_id, code)
+        return await self._login.finish(session_id, code, account_uid)

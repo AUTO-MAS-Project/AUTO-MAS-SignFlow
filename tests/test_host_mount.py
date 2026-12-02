@@ -1,7 +1,8 @@
 """插件面板必须能被目标宿主的 ``MountedFrontend`` 按 panelApi 2 装载。
 
 宿主只认包内 ``ui/manifest.json``；这里直接调用宿主的装载与资源分发逻辑，
-避免两边契约漂移。旧宿主（panelApi 1）不满足本测试的前置条件，直接跳过。
+避免两边契约漂移。旧宿主没有 panelApi 2 时直接失败，不能再跳过，
+否则 beta.1 这类不兼容宿主会被误判为通过。
 """
 
 from __future__ import annotations
@@ -10,11 +11,9 @@ import inspect
 from pathlib import Path
 
 import pytest
+from app.plugin import calls, frontend
 
 signflow = pytest.importorskip("signflow")
-
-frontend = pytest.importorskip("app.plugin.frontend")
-calls = pytest.importorskip("app.plugin.calls")
 
 MountedFrontend = frontend.MountedFrontend
 CallGate = calls.CallGate
@@ -25,11 +24,11 @@ def _package_dir() -> Path:
 
 
 def _require_v2_panel_support() -> None:
-    """只在已切到 panelApi 2 的宿主上跑挂载断言。"""
+    """宿主必须已经提供 panelApi 2，否则本插件的面板契约不成立。"""
 
     source = inspect.getsource(MountedFrontend._read_pages)
     if "panelApi != 2" not in source:
-        pytest.skip("宿主仍使用 panelApi=1 的 HTML 面板，无法验证 v2 挂载")
+        pytest.fail("宿主仍使用 panelApi=1 的 HTML 面板，不能安装本插件的 v2 面板")
 
 
 def test_manifest_loads_without_diagnostics() -> None:

@@ -99,6 +99,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const smsPhone = ref("");
       const smsCode = ref("");
       const smsSession = ref("");
+      const smsSessionUid = ref("");
       const smsSessionPhone = ref("");
       const smsSending = ref(false);
       const smsSubmitting = ref(false);
@@ -107,6 +108,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       let qrTimer = null;
       let qrSession = 0;
       let qrPolling = false;
+      let smsEpoch = 0;
 
       const surface = computed(() => props.panel.surface || props.panel.target?.kind || "settings");
       const isSettings = computed(() => surface.value === "settings");
@@ -359,11 +361,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         smsPhone.value = "";
         smsCode.value = "";
         smsSession.value = "";
+        smsSessionUid.value = "";
         smsSessionPhone.value = "";
         smsSending.value = false;
         smsSubmitting.value = false;
         smsNotice.value = "";
         loginError.value = "";
+        smsEpoch += 1;
         revealedTokens.value = {};
         manageLogin.value = null;
       }
@@ -545,54 +549,79 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function updateSmsPhone(value) {
         smsPhone.value = value;
         if (smsSessionPhone.value && value.trim() !== smsSessionPhone.value) {
+          smsEpoch += 1;
           smsSession.value = "";
+          smsSessionUid.value = "";
           smsSessionPhone.value = "";
           smsCode.value = "";
           smsNotice.value = "";
+          smsSending.value = false;
+          smsSubmitting.value = false;
         }
+      }
+
+      function isCurrentSmsRequest(epoch, accountUid, phone) {
+        return epoch === smsEpoch
+          && managedUid.value === accountUid
+          && manageLogin.value?.kind === "sms"
+          && smsPhone.value.trim() === phone;
       }
 
       async function sendSmsLoginCode() {
         const account = managedAccount.value;
         if (!account || smsSending.value) return;
+        const accountUid = account.uid;
         const phone = smsPhone.value.trim();
         if (!/^1[3-9]\d{9}$/.test(phone)) {
           loginError.value = t(props.panel, "panel.accounts.phoneInvalid", "手机号格式不对");
           return;
         }
+        const epoch = ++smsEpoch;
         smsSending.value = true;
         loginError.value = "";
         smsNotice.value = "";
         try {
           let sessionId = smsSession.value;
+          if (sessionId && smsSessionUid.value !== accountUid) {
+            sessionId = "";
+            smsSession.value = "";
+            smsSessionUid.value = "";
+            smsSessionPhone.value = "";
+          }
           if (!sessionId) {
             const opened = await api("POST", "/token/login/open", {
-              accountUid: account.uid,
+              accountUid,
               phone,
             });
-            if (smsPhone.value.trim() !== phone) return;
+            if (!isCurrentSmsRequest(epoch, accountUid, phone)) return;
             sessionId = String(opened.sessionId || "");
             if (!sessionId) throw new Error(t(props.panel, "panel.accounts.smsOpenFailed", "未能开启短信登录"));
             smsSession.value = sessionId;
+            smsSessionUid.value = accountUid;
             smsSessionPhone.value = phone;
           }
           const sent = await api("POST", "/token/login/send", {
             sessionId,
             automatic: true,
           });
+          if (!isCurrentSmsRequest(epoch, accountUid, phone)) return;
           smsNotice.value = sent.sent
             ? (sent.message || t(props.panel, "panel.accounts.smsSent", "验证码已发送，请查收短信"))
             : (sent.message || t(props.panel, "panel.accounts.smsNotSent", "验证码未发出，请检查云码配置或改用其它方式"));
           if (sent.sent) notify(smsNotice.value);
         } catch (error) {
+          if (!isCurrentSmsRequest(epoch, accountUid, phone)) return;
           loginError.value = messageOf(error) || t(props.panel, "panel.accounts.smsSendFailed", "验证码发送失败");
         } finally {
-          smsSending.value = false;
+          if (epoch === smsEpoch) smsSending.value = false;
         }
       }
 
       async function submitSmsLogin() {
         if (smsSubmitting.value) return;
+        const account = managedAccount.value;
+        if (!account) return;
+        const epoch = smsEpoch;
         const sessionId = smsSession.value;
         const code = smsCode.value.trim();
         if (!sessionId) {
@@ -603,21 +632,35 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           loginError.value = t(props.panel, "panel.accounts.smsCodeInvalid", "请输入六位短信验证码");
           return;
         }
+        if (
+          smsSessionUid.value !== account.uid
+          || smsSessionPhone.value !== smsPhone.value.trim()
+        ) {
+          loginError.value = t(
+            props.panel,
+            "panel.accounts.smsSessionStale",
+            "验证码会话已失效，请重新发送",
+          );
+          return;
+        }
         smsSubmitting.value = true;
         loginError.value = "";
         try {
           const saved = await api("POST", "/token/login/submit", {
             sessionId,
             code,
+            accountUid: account.uid,
           });
+          if (epoch !== smsEpoch || managedUid.value !== account.uid) return;
           updateManagedToken("KuroToken", "");
           await loadAccounts();
           notify(saved.message || t(props.panel, "panel.accounts.loginSuccess", "Token 已获取并保存"));
           resetCredentialLogin();
         } catch (error) {
+          if (epoch !== smsEpoch || managedUid.value !== account.uid) return;
           loginError.value = messageOf(error) || t(props.panel, "panel.accounts.loginFailed", "获取 Token 失败");
         } finally {
-          smsSubmitting.value = false;
+          if (epoch === smsEpoch) smsSubmitting.value = false;
         }
       }
 
@@ -1142,6 +1185,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const phone = smsPhone.value.trim();
         const phoneValid = /^1[3-9]\d{9}$/.test(phone);
         const codeValid = /^\d{6}$/.test(smsCode.value.trim());
+        const sessionReady = Boolean(
+          smsSession.value
+          && smsSessionUid.value === managedUid.value
+          && smsSessionPhone.value === phone
+        );
         return h("div", { class: "sf-login-form" }, [
           h("p", { class: "sf-login-hint" }, t(props.panel, "panel.accounts.smsHint", "先发送验证码，再输入收到的六位验证码。")),
           h("label", { class: "sf-field" }, [
@@ -1162,7 +1210,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 onClick: sendSmsLoginCode,
               }, smsSending.value
                 ? t(props.panel, "panel.accounts.smsSending", "发送中…")
-                : smsSession.value
+                : sessionReady
                   ? t(props.panel, "panel.accounts.smsResend", "重新发送")
                   : t(props.panel, "panel.accounts.smsSend", "发送验证码")),
             ]),
@@ -1190,7 +1238,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("button", {
               class: "sf-btn sf-primary",
               type: "button",
-              disabled: !codeValid || !smsSession.value || smsSubmitting.value,
+              disabled: !codeValid || !sessionReady || smsSubmitting.value,
               onClick: submitSmsLogin,
             }, smsSubmitting.value
               ? t(props.panel, "panel.accounts.loggingIn", "登录中…")
@@ -1479,6 +1527,31 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (activeTab.value === "gacha") return renderGachaTab();
         if (activeTab.value === "token") return renderTokenTab();
         return renderAccountsTab();
+      }
+
+      if (globalThis.__SIGNFLOW_TEST_HOOK__) {
+        globalThis.__SIGNFLOW_TEST_HOOK__({
+          state: {
+            accounts,
+            managedUid,
+            managedDraft,
+            manageLogin,
+            smsPhone,
+            smsCode,
+            smsSession,
+            smsSessionUid,
+            smsSessionPhone,
+            smsSending,
+            smsSubmitting,
+            smsNotice,
+            loginError,
+          },
+          openCredentialLogin,
+          sendSmsLoginCode,
+          submitSmsLogin,
+          resetCredentialLogin,
+          updateSmsPhone,
+        });
       }
 
       onMounted(async () => {

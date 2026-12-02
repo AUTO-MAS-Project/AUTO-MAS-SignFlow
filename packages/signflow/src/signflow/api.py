@@ -524,6 +524,12 @@ class TokenLoginSubmitIn(BaseModel):
 
     sessionId: str = Field(min_length=1, max_length=128, description="会话号")
     code: str = Field(min_length=6, max_length=6, description="六位短信验证码")
+    accountUid: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="当前账号组 UID；用于拒绝把会话提交到别的账号",
+    )
 
 
 class TokenLoginSubmitOut(OutBase):
@@ -664,7 +670,7 @@ async def submit_token_login_code(
         return TokenLoginSubmitOut(code=400, status="error", message=reason)
 
     try:
-        result = await service(payload.sessionId, payload.code)
+        result = await service(payload.sessionId, payload.code, payload.accountUid)
     except ValueError as error:
         return TokenLoginSubmitOut(code=400, status="error", message=str(error))
     except Exception:
@@ -837,9 +843,7 @@ async def save_token_qr(payload: TokenQrSaveIn = Body(...)) -> TokenCredentialOu
         facade.update_account(account.uid, tokens={field: serialized})
     except ValueError as error:
         return TokenCredentialOut(code=400, status="error", message=str(error))
-    return TokenCredentialOut(
-        uid=account.uid, field=field, message="Token 已保存"
-    )
+    return TokenCredentialOut(uid=account.uid, field=field, message="Token 已保存")
 
 
 @router.post(

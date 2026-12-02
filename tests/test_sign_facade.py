@@ -130,6 +130,7 @@ def _install(
         account_uid: str,
         on_credential_update: Any = None,
         on_platforms_resolved: Any = None,
+        coin_enabled: bool = False,
     ) -> _FakeRun:
         calls.append((provider.token_field, token))
         run = runs[provider.token_field]

@@ -485,10 +485,7 @@ def _passport_qr_ds(body: str) -> str:
     timestamp = str(int(time.time()))
     nonce = str(random.randint(100000, 200000))
     digest = hashlib.md5(
-        (
-            f"salt={PASSPORT_QR_SALT}&t={timestamp}"
-            f"&r={nonce}&b={body}&q="
-        ).encode()
+        (f"salt={PASSPORT_QR_SALT}&t={timestamp}&r={nonce}&b={body}&q=").encode()
     ).hexdigest()
     return f"{timestamp},{nonce},{digest}"
 
@@ -757,15 +754,15 @@ async def miyoushe_sign_in(
                 proxy=proxy,
             )
             effective_cookies.update(web_cookies)
-            derived_token = web_cookies.get(
-                "cookie_token"
-            ) or web_cookies.get("cookie_token_v2")
+            derived_token = web_cookies.get("cookie_token") or web_cookies.get(
+                "cookie_token_v2"
+            )
             if not derived_token:
                 raise ValueError("网页凭据缺少 cookie_token")
             effective_cookies["cookie_token"] = derived_token
             _ensure_uid_aliases(effective_cookies, stuid)
             updated_cookie = _build_cookie_str(effective_cookies)
-        except Exception as e:
+        except Exception:
             logger.info("网页扫码换取凭据失败，回退直接派生")
             try:
                 derived_token, derived_uid = await derive_miyoushe_cookie_token(

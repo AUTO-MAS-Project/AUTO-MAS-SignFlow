@@ -73,6 +73,7 @@
   "plugins.signflow.panel.accounts.smsSendFailed": "验证码发送失败",
   "plugins.signflow.panel.accounts.smsOpenFailed": "未能开启短信登录",
   "plugins.signflow.panel.accounts.smsSendFirst": "先发送验证码",
+  "plugins.signflow.panel.accounts.smsSessionStale": "验证码会话已失效，请重新发送",
   "plugins.signflow.panel.accounts.smsCodeInvalid": "请输入六位短信验证码",
   "plugins.signflow.panel.accounts.phoneInvalid": "手机号格式不对",
   "plugins.signflow.panel.accounts.loginSuccess": "Token 已获取并保存",

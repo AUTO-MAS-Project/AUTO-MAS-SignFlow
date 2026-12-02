@@ -266,10 +266,17 @@ class LoginFacade:
             session.busy = False
         return {"sent": True, "message": "短信已发送"}
 
-    async def finish(self, session_id: str, code: str) -> dict[str, object]:
+    async def finish(
+        self,
+        session_id: str,
+        code: str,
+        account_uid: str | None = None,
+    ) -> dict[str, object]:
         """校验验证码、换凭据并写回账号。"""
 
         session = self._require(session_id)
+        if account_uid is not None and str(account_uid) != session.account_uid:
+            raise ValueError("登录会话不属于当前账号，请重新发送验证码")
         if session.busy:
             raise ValueError("登录请求正在执行，请稍候")
         if not session.sent:
