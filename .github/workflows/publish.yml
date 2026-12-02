@@ -120,3 +120,48 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
+
+  collect-compliance-wheels:
+    name: 汇总 SignFlow 四个 wheel
+    if: github.event_name == 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载本次矩阵构建产物
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: python-distributions-*
+          path: dist
+          merge-multiple: true
+      - name: 确认四个包均有 wheel
+        shell: bash
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 4 ]; then
+            echo "预期收到四个 SignFlow wheel，实际收到 ${#wheels[@]} 个。" >&2
+            exit 1
+          fi
+      - name: 上传待合规检查的 wheel
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mas-plugin-wheels
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  mas-plugin-compliance:
+    name: MAS 插件合规检查
+    needs: collect-compliance-wheels
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: AUTO-MAS-Project/AUTO-MAS/.github/workflows/plugin-compliance-reusable.yml@1892e6cc0e6c11607f0517e7bec0b655a830b26b
+    with:
+      wheel_artifact_name: mas-plugin-wheels
+      # 固定到已验证的开发规则快照；发行门禁继续独立。
+      host_ref: 1892e6cc0e6c11607f0517e7bec0b655a830b26b
+      candidate_origin: community
+      enforcement: shadow
+      verify_uv: "true"
+      release_mode: false
