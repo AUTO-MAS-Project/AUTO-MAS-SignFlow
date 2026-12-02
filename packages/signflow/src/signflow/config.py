@@ -39,10 +39,16 @@ class CacheFields(ConfigGroup):
 
 
 class SignFields(ConfigGroup):
-    """每日社区签到的调度设置。"""
+    """每日社区签到的调度设置。
+
+    三个开关的默认值刻意与宿主旧版 `ToolsConfig.GameSign` 保持一致（全部
+    关闭）：插件装到一台从没开过自动签到的机器上时，启用插件不该顺手把
+    每天 08:00 的签到和通知打开。用户真要用，由 `on_enable` 把宿主旧开关
+    搬过来，或者自己在插件设置里打开。
+    """
 
     Enabled: bool = Field(
-        default=True,
+        default=False,
         description="启用每日自动签到",
     )
     Time: str = Field(
@@ -51,8 +57,12 @@ class SignFields(ConfigGroup):
         description="每日签到时间（HH:MM）",
     )
     Notify: bool = Field(
-        default=True,
+        default=False,
         description="签到完成后发送通知",
+    )
+    RunOnStartup: bool = Field(
+        default=False,
+        description="插件启用后立即签到一次",
     )
 
 

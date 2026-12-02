@@ -26,6 +26,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from auto_mas_core import ExtensionPlugin
+from auto_mas_core.host.utils import get_logger
 from fastapi import APIRouter
 
 from .accounts import CommunityFacade
@@ -34,6 +35,8 @@ from .config import SignFlowConfig
 from .reports import ReportStore
 from .schedule import SignScheduler
 from .sign import SignFacade
+
+logger = get_logger("游戏社区")
 
 
 class Plugin(ExtensionPlugin):
@@ -72,11 +75,14 @@ class Plugin(ExtensionPlugin):
 
         settings = getattr(self.config, "Sign", None)
         if settings is None:
-            return SimpleNamespace(enabled=False, time="08:00", notify=False)
+            return SimpleNamespace(
+                enabled=False, time="08:00", notify=False, run_on_startup=False
+            )
         return SimpleNamespace(
             enabled=settings.Enabled,
             time=settings.Time,
             notify=settings.Notify,
+            run_on_startup=settings.RunOnStartup,
         )
 
     def _note_cache_ttl(self) -> float:
@@ -113,21 +119,88 @@ class Plugin(ExtensionPlugin):
         return results
 
     async def on_enable(self) -> None:
-        """插件启用时把宿主账号搬进来。
+        """插件启用时完成交接：搬账号、搬旧开关，再决定谁来跑每日循环。
 
-        只搬一次：迁完落 `.migrated` 标记，用户之后在插件里增删账号不会被
-        旧配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上这里是空操作。
+        账号与开关都只搬一次（各自落标记），用户之后在插件里的改动不会被旧
+        配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上前两步是空操作。
         """
 
-        from .migrate import migrate_host_accounts
+        from .migrate import (
+            mark_handover_signed,
+            migrate_host_accounts,
+            read_host_sign_settings,
+        )
 
         await super().on_enable()
         count = migrate_host_accounts(self._facade.store)
         if count:
-            from auto_mas_core.host.utils import get_logger
+            logger.info(f"已从宿主配置迁移 {count} 个社区账号")
+        await self._migrate_sign_settings()
+        host = read_host_sign_settings()
+        signed = mark_handover_signed(self._facade.store)
+        if signed:
+            logger.info(f"宿主今天已经签到过，{signed} 个新账号标记为今日已签")
+        self._start_scheduler(host)
 
-            get_logger("游戏社区").info(f"已从宿主配置迁移 {count} 个社区账号")
+    async def _migrate_sign_settings(self) -> None:
+        """把宿主旧版的签到开关搬进插件配置。
+
+        只在插件配置仍是代码默认值时搬：一旦用户动过插件设置，就以插件为准。
+        配置提交失败只告警、不落标记，下次启用会重试，不能因此挡住插件启用。
+        """
+
+        from .config import SignFields
+        from .migrate import mark_settings_migrated, migrate_host_sign_settings
+
+        settings = getattr(self.config, "Sign", None)
+        if settings is None:
+            return
+
+        names = ("Enabled", "Notify", "RunOnStartup")
+        fields = SignFields.model_fields
+        plan = migrate_host_sign_settings(
+            self._facade.store,
+            current={name: getattr(settings, name) for name in names},
+            defaults={name: fields[name].default for name in names},
+        )
+        if not plan:
+            return
+
+        try:
+            for name, value in plan.items():
+                setattr(settings, name, value)
+            await self.config.commit()
+        except Exception as error:  # noqa: BLE001 - 迁移失败不该挡住插件启用
+            logger.warning(f"接管宿主签到开关失败，保留插件现有设置：{error}")
+            return
+
+        mark_settings_migrated(self._facade.store)
+        logger.info(
+            "已接管宿主签到开关："
+            + "、".join(f"{name}={value}" for name, value in plan.items())
+        )
+
+    def _start_scheduler(self, host) -> None:
+        """决定每日循环由谁跑。
+
+        宿主版本还带着自己的游戏社区调度且它是开着的，插件就不能再起一条：
+        两条循环各签一次，用户会收到两份通知、上游接口也会被打两遍。这种情况
+        退到只读，把手动签到留给用户，并在日志里说清楚原因。
+        """
+
+        if host.exposed and host.enabled:
+            reason = (
+                "宿主仍在运行旧版游戏社区自动签到，已跳过插件每日签到循环以免重复签到；"
+                "请在宿主设置里关闭旧版自动签到后重载插件"
+            )
+            logger.warning(reason)
+            self._scheduler.block(reason)
+            return
+
+        self._scheduler.unblock()
         self._scheduler.start()
+        if self.sign_settings().run_on_startup:
+            self._scheduler.trigger_once()
 
     async def on_disable(self) -> None:
         """停用、卸载与拆卸都先停掉每日循环，再交给宿主收尾。"""

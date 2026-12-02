@@ -25,14 +25,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from signflow.schedule import (
+    POLL_SECONDS,
     SignScheduler,
     format_report,
     parse_sign_time,
     seconds_until_next_run,
+    should_run_now,
 )
 
 
@@ -120,7 +122,7 @@ def test_scheduler_does_not_hold_host_background_tasks() -> None:
 
 
 def test_scheduler_queues_behind_a_manual_run_instead_of_skipping_today(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """定时触发撞上手动签到时排队等锁，不能把当天这次机会推到明天。
 
@@ -128,25 +130,150 @@ def test_scheduler_queues_behind_a_manual_run_instead_of_skipping_today(
     点，今天已经过点就只剩明天；这里断言定时触发确实带着 wait=True 去排队。
     """
 
-    calls: list[bool] = []
+    _Clock.current = datetime(2026, 1, 1, 7, 59, 50)
+    plugin = _SigningPlugin(time="08:00")
 
-    class _DuePlugin:
-        def sign_settings(self):
-            from types import SimpleNamespace
+    async def fake_sleep(seconds: float) -> None:
+        _Clock.current += timedelta(seconds=seconds)
+        if plugin.calls:
+            raise asyncio.CancelledError
 
-            return SimpleNamespace(enabled=True, time="08:00", notify=False)
-
-        async def run_sign_in(self, force: bool = False, *, wait: bool = False):
-            calls.append(wait)
-            return []
-
-    monkeypatch.setattr("signflow.schedule.seconds_until_next_run", lambda *_: 0)
+    monkeypatch.setattr("signflow.schedule.datetime", _Clock)
+    monkeypatch.setattr("signflow.schedule._sleep", fake_sleep)
 
     async def scenario() -> None:
-        scheduler = SignScheduler(_DuePlugin())
+        scheduler = SignScheduler(plugin)
+        scheduler.start()
+        await asyncio.sleep(0)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert plugin.calls == [True]
+
+
+def test_should_run_now_waits_for_the_configured_time() -> None:
+    now = datetime(2026, 1, 1, 7, 59)
+    assert should_run_now(now, "08:00", last_run_on="") is False
+
+
+def test_should_run_now_catches_up_after_the_time_passed() -> None:
+    """系统休眠跨过签到点时，机器醒来当天就要补签，不能等到明天。"""
+
+    now = datetime(2026, 1, 1, 10, 30)
+    assert should_run_now(now, "08:00", last_run_on="") is True
+    assert should_run_now(now, "08:00", last_run_on="2026-01-01") is False
+
+
+class _SigningPlugin:
+    """可开关的签到替身：记录每次 run_sign_in 是否带 wait。"""
+
+    def __init__(self, *, enabled: bool = True, time: str = "08:00") -> None:
+        self.enabled = enabled
+        self.time = time
+        self.calls: list[bool] = []
+
+    def sign_settings(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            enabled=self.enabled, time=self.time, notify=False, run_on_startup=False
+        )
+
+    async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        self.calls.append(wait)
+        return []
+
+
+def test_scheduler_block_prevents_the_loop_from_starting() -> None:
+    """宿主自己的签到还开着时，插件循环连启动都不该启动。"""
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_SigningPlugin())
+        scheduler.block("宿主仍在运行旧版签到")
+        assert scheduler.blocked_reason == "宿主仍在运行旧版签到"
+        scheduler.start()
+        assert scheduler._handle is None
+        scheduler.unblock()
+        assert scheduler.blocked_reason == ""
+        scheduler.start()
+        assert isinstance(scheduler._handle, asyncio.Task)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+
+
+def test_scheduler_does_not_sign_right_after_enable() -> None:
+    """启用插件不是签到信号：当天已过点也等下一个签到点（旧习惯）。"""
+
+    async def scenario() -> None:
+        plugin = _SigningPlugin(time="00:00")
+        scheduler = SignScheduler(plugin)
         scheduler.start()
         await asyncio.sleep(0.05)
         await scheduler.stop()
 
     asyncio.run(scenario())
-    assert calls == [True]
+
+
+class _Clock(datetime):
+    """可推进的时钟替身；除 `now` 之外的行为都沿用 `datetime`。"""
+
+    current = datetime(2026, 1, 1, 7, 0)
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ANN001, ANN206 - 复刻 datetime.now 签名
+        value = cls.current
+        return value.replace(tzinfo=tz) if tz is not None else value
+
+
+def test_scheduler_polls_instead_of_sleeping_until_the_next_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """改签到时间/开关要能在几十秒内生效，所以循环只能睡很短的一觉。"""
+
+    delays: list[float] = []
+    _Clock.current = datetime(2026, 1, 1, 7, 0)
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("signflow.schedule.datetime", _Clock)
+    monkeypatch.setattr("signflow.schedule._sleep", fake_sleep)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_SigningPlugin(time="08:00"))
+        scheduler.start()
+        await asyncio.sleep(0)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert delays == [POLL_SECONDS]
+
+
+def test_scheduler_catches_up_once_after_time_jumps_past_the_sign_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """模拟休眠：一觉睡醒已过签到点，当天补签一次且只补一次。"""
+
+    _Clock.current = datetime(2026, 1, 1, 7, 0)
+    plugin = _SigningPlugin(time="08:00")
+
+    async def fake_sleep(seconds: float) -> None:
+        # 睡眠推进时钟：等价于「睡了这么久之后醒来」
+        _Clock.current += timedelta(seconds=seconds)
+        if plugin.calls:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("signflow.schedule.datetime", _Clock)
+    monkeypatch.setattr("signflow.schedule._sleep", fake_sleep)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(plugin)
+        scheduler.start()
+        await asyncio.sleep(0)
+        await scheduler.stop()
+
+    asyncio.run(scenario())
+    assert plugin.calls == [True]
+    assert _Clock.current >= datetime(2026, 1, 1, 8, 0)

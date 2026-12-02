@@ -278,6 +278,32 @@ class AccountsStore:
 
         return self._mutate(apply)
 
+    def mark_signed_on(self, when: datetime, *, only_empty: bool = False) -> int:
+        """批量改写最近签到日期，返回真正改动的条数。
+
+        `only_empty=True` 只补「从未签到」的账号：接管宿主全局签到标记时，不能
+        覆盖宿主为单个账号记下的真实日期。读-改-写在同一把锁内完成，避免和
+        正在跑的签到或界面改账号互相覆盖。
+        """
+
+        changed = [0]
+
+        def apply(records: list[AccountRecord]) -> bool:
+            touched = 0
+            for index, record in enumerate(records):
+                if only_empty and record.last_signed_on:
+                    continue
+                updated = record.with_signed_on(when)
+                if updated.last_signed_on == record.last_signed_on:
+                    continue
+                records[index] = updated
+                touched += 1
+            changed[0] = touched
+            return bool(touched)
+
+        self._mutate(apply)
+        return changed[0]
+
     def update_token(
         self,
         account_uid: str,
