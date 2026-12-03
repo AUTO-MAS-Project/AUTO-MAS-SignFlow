@@ -9,6 +9,10 @@
 
 ### Added
 
+- 新增 `signflow.handoff`：首次启用时一次性继承旧宿主 `GameSign` 的自动签到、通知与启动触发开关，写 `Handoff.SwitchesApplied` 后不再覆盖用户在插件里的后续选择；交接失败不写标记，下次启用重试。
+- 新增 `Sign.RunOnStartup` 配置与启动签到任务：仅当自动签到和启动签到同时启用时执行一次，失败只记日志，不阻塞插件启用。
+- 新增 `GET /api/plugin/signflow/metadata`：返回稳定平台 ID、凭据字段、标签键与 Token 动作表，以及便笺/抽卡/Token 能力状态，不访问上游、不读凭据原文。
+- 新增 `ui/panel.js` / `ui/panel.css` 的 panelApi 2 面板：账号 CRUD、凭据编辑、签到设置、立即签到与强制重签、最近结果、便笺查询、抽卡查询/读取、Token 状态/刷新/库街区短信登录。
 - 新增 `.github/workflows/publish.yml`：打 `vX.Y.Z` 标签后在一次作业里依次构建四个包、校验元数据并用 PyPI 受信发布统一上传。
 - 核心插件对外提供 `signflow.sign` 服务（`run_sign_in(force)`），供 AUTO-MAS 本体接线签到触发。
 - 四包发行物随包携带 `LICENSE` 与 `NOTICE.md`，安装后仍能看到许可与第三方来源声明。
@@ -19,6 +23,10 @@
 
 ### Changed
 
+- 插件 UI 清单升级到 `panelApi: 2`，`settings` 与 `tools` 共用 `panel.js`；旧 `index.html` / `app.js` 保留为 `/api/plugin/signflow/page` 兼容页，但不再进入宿主的 v2 挂载路径。
+- 平台注册表新增稳定 `platform_id` 与 `label_key`：`skland`、`miyoushe`、`cloud_genshin`、`kuro`、`taygedo`，供面板与外部消费者使用，不再依赖中文平台名做标识。
+- Token 插件新增 `signflow.token.capabilities` 服务与 `TOKEN_ACTIONS` 能力表；旧 Token 插件缺少该服务时，metadata 仍报 `token: ready`，但动作留空。
+- 便笺写回改为条件写回：读取发起查询时的旧值并随保存传入 `expected`，用户等待期间修改或清空凭据时保留用户新值。
 - 整页界面的插件自有路由由 `/api/plugin/signflow/ui` 改为 `/api/plugin/signflow/page`：`ui` 前缀被宿主保留给 manifest 资源分发，占用它会让插件装载直接失败。
 - 签到执行并入核心插件 `signflow`：账号遍历、平台调用、凭据回写与完成日期标记不再跨插件调用，`signflow-sign` 包随之移除，发布改为四包 lockstep。
 - 插件不再依赖宿主私有模块：账号存储、签到平台注册表、森空岛结果归一化、社区 HTTP 客户端与全部平台协议实现随核心插件分发，宿主 `app/tools/common/community/` 可以整体移除。

@@ -105,29 +105,55 @@ class SignScheduler:
     def __init__(self, plugin: Plugin) -> None:
         self._plugin = plugin
         self._handle: asyncio.Task[None] | None = None
+        self._startup: asyncio.Task[None] | None = None
 
     def start(self) -> None:
-        """启用时挂起循环；已有循环在跑时不重复启动。"""
+        """启用时挂起每日循环；已有循环在跑时不重复启动。"""
 
         if self._handle is not None and not self._handle.done():
             return
         self._handle = asyncio.get_running_loop().create_task(
             self._loop(), name="signflow-daily-sign"
         )
+        settings = self._plugin.sign_settings()
+        if getattr(settings, "enabled", False) and getattr(
+            settings, "run_on_startup", False
+        ):
+            self._startup = asyncio.get_running_loop().create_task(
+                self._run_startup(), name="signflow-startup-sign"
+            )
 
     async def stop(self) -> None:
-        """停用/重载前取消循环，避免同一插件留下两条定时链。"""
+        """停用/重载前取消循环与启动签到，避免留下孤儿任务。"""
 
-        handle, self._handle = self._handle, None
-        if handle is None or handle.done():
-            return
-        handle.cancel()
+        handles = [
+            handle
+            for handle in (self._handle, self._startup)
+            if handle is not None and not handle.done()
+        ]
+        self._handle = None
+        self._startup = None
+        for handle in handles:
+            handle.cancel()
+        for handle in handles:
+            try:
+                await handle
+            except asyncio.CancelledError:
+                pass
+            except Exception as error:  # noqa: BLE001 - 停用不能被残留异常挡住
+                logger.warning(f"自动签到任务退出时异常：{error}")
+
+    async def _run_startup(self) -> None:
+        """启动签到只跑一次，失败进日志，不阻塞插件启用。"""
+
         try:
-            await handle
+            results = await self._plugin.run_sign_in(wait=True)
+            if self._plugin.sign_settings().notify and results:
+                await self._notify(results)
         except asyncio.CancelledError:
-            pass
-        except Exception as error:  # noqa: BLE001 - 停用不能被循环的残留异常挡住
-            logger.warning(f"自动签到循环退出时异常：{error}")
+            raise
+        except Exception as error:  # noqa: BLE001 - 启动签到是旁路
+            logger.error(f"启动签到失败：{error}")
 
     async def _loop(self) -> None:
         while True:

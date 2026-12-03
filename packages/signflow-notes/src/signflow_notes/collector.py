@@ -53,7 +53,7 @@ __all__ = ["ActivityCollector"]
 
 logger = get_logger("游戏社区活动")
 
-_ACTIVITY_CACHE_SECONDS = 300.0
+_ACTIVITY_CACHE_SECONDS = 240.0
 _ACTIVITY_RETRY_SECONDS = 30.0
 type _ActivityCacheKey = tuple[int, str]
 
@@ -162,13 +162,24 @@ class ActivityCollector:
         """构造平台刷新凭据后的回写回调。
 
         平台实现只把「序列化后的新凭据」交回来；写哪个账号的哪个字段由
-        这里决定。回写失败只告警：便笺查询本身是只读的，不能因为一次
-        落盘失败就把整轮结果丢掉。
+        这里决定。回写带上发起查询时的旧值，用户在等待期间改过或清空同一
+        字段时保留用户的新值。回写失败只告警：便笺查询本身是只读的，不能
+        因为一次落盘失败就把整轮结果丢掉。
         """
+
+        getter = getattr(community, "account", None)
+        account = getter(account_uid) if callable(getter) else None
+        expected = account.tokens.get(token_field, "") if account is not None else None
 
         async def _write(serialized: str) -> None:
             try:
-                await community.save_credential(account_uid, token_field, serialized)
+                kwargs = {"expected": expected} if expected is not None else {}
+                await community.save_credential(
+                    account_uid,
+                    token_field,
+                    serialized,
+                    **kwargs,
+                )
             except Exception as error:
                 logger.warning(f"便笺凭据回写失败: {type(error).__name__}: {error}")
 

@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+from inspect import isawaitable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -186,6 +187,22 @@ class GachaGamesOut(OutBase):
     games: list[str] = Field(default_factory=list)
 
 
+class CredentialMetadata(BaseModel):
+    """一张凭据卡片的最小描述，不读取凭据原文。"""
+
+    platformId: str
+    field: str
+    labelKey: str
+    actions: list[str] = Field(default_factory=list)
+
+
+class MetadataOut(OutBase):
+    """面板启动时读取的平台与服务能力清单。"""
+
+    credentials: list[CredentialMetadata] = Field(default_factory=list)
+    features: dict[str, str] = Field(default_factory=dict)
+
+
 def _service(name: str, reason: str):
     """按服务名取附属插件的能力，缺失时同时给出可直接展示的原因。
 
@@ -199,10 +216,92 @@ def _service(name: str, reason: str):
         return None, reason
 
 
+_TOKEN_UPGRADE_MESSAGE = "Token 获取插件版本过旧，请升级后再使用短信登录"
+
+
+async def _token_supports_account_uid() -> bool:
+    """新版 Token 插件才提供账号归属校验能力；旧版必须提前拦截。"""
+
+    service, _ = _service("signflow.token.login.account_uid", "")
+    if service is None:
+        return False
+    try:
+        supported = service()
+        if isawaitable(supported):
+            supported = await supported
+        return bool(supported)
+    except Exception:
+        logger.opt(exception=True).warning("检查 Token 插件账号校验能力失败")
+        return False
+
+
 def _gacha_service(name: str):
     """按服务名取抽卡插件的能力。"""
 
     return _service(name, "抽卡记录插件未启用")
+
+
+async def _token_actions() -> dict[str, tuple[str, ...]]:
+    """读取 Token 插件登记的动作表；旧插件没有该服务时返回空表。
+
+    动作表只描述当前能做什么，不打开登录会话、不访问上游、不读凭据原文。
+    缺少描述时页面只显示能确认支持的操作，既有接口仍可继续调用。
+    """
+
+    service = Plugin.services.get("signflow.token.capabilities")
+    if service is None:
+        return {}
+    try:
+        actions = service()
+        if isawaitable(actions):
+            actions = await actions
+    except Exception:
+        logger.opt(exception=True).warning("Token 能力清单读取失败")
+        return {}
+    if not isinstance(actions, dict):
+        return {}
+    normalized: dict[str, tuple[str, ...]] = {}
+    for field, values in actions.items():
+        if isinstance(values, (list, tuple, set)):
+            normalized[str(field)] = tuple(str(value) for value in values)
+    return normalized
+
+
+@router.get(
+    "/metadata",
+    summary="读取面板能力清单",
+    response_model=MetadataOut,
+    dependencies=_readable,
+)
+async def get_metadata() -> MetadataOut:
+    """返回稳定平台 ID、凭据字段与当前可用服务，不访问上游或凭据。"""
+
+    from .providers import PROVIDERS
+
+    actions = await _token_actions()
+    credentials = [
+        CredentialMetadata(
+            platformId=provider.platform_id,
+            field=provider.token_field,
+            labelKey=provider.label_key,
+            actions=list(actions.get(provider.token_field, ())),
+        )
+        for provider in PROVIDERS
+    ]
+    features = {
+        "notes": "ready"
+        if Plugin.services.get("signflow.notes") is not None
+        else "unavailable",
+        "gacha": "ready"
+        if Plugin.services.get("signflow.gacha") is not None
+        else "unavailable",
+        "token": "ready"
+        if Plugin.services.get("signflow.token") is not None
+        else "unavailable",
+    }
+    return MetadataOut(
+        message="能力清单已加载", credentials=credentials, features=features
+    )
 
 
 @router.get(
@@ -444,10 +543,69 @@ class TokenLoginSubmitIn(BaseModel):
 
     sessionId: str = Field(min_length=1, max_length=128, description="会话号")
     code: str = Field(min_length=6, max_length=6, description="六位短信验证码")
+    accountUid: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="当前账号组 UID；用于拒绝把会话提交到别的账号",
+    )
 
 
 class TokenLoginSubmitOut(OutBase):
     """登录结果；成功后凭据已写回账号组，不回显凭据原文。"""
+
+    uid: str = ""
+    field: str = ""
+
+
+class TokenQrCreateIn(BaseModel):
+    """创建扫码登录二维码的入参。"""
+
+    provider: str = Field(min_length=1, max_length=32, description="skland 或 miyoushe")
+
+
+class TokenQrCreateOut(OutBase):
+    """二维码会话；二维码内容只用于本次登录。"""
+
+    ticket: str = ""
+    qr_url: str = ""
+    device: str = ""
+
+
+class TokenQrCheckIn(BaseModel):
+    """轮询扫码状态。"""
+
+    provider: str = Field(min_length=1, max_length=32)
+    ticket: str = Field(min_length=1, max_length=512)
+    device: str = Field(default="", max_length=256)
+
+
+class TokenQrCheckOut(OutBase):
+    """扫码状态；确认后按平台返回 scanCode 或完整 Cookie。"""
+
+    status: str = ""
+    scan_code: str = ""
+    cookies_str: str = ""
+
+
+class TokenQrSaveIn(BaseModel):
+    """扫码确认后保存到指定社区账号。"""
+
+    accountUid: str = Field(min_length=1, max_length=64)
+    provider: str = Field(min_length=1, max_length=32)
+    credential: str = Field(min_length=1)
+
+
+class TokenPasswordLoginIn(BaseModel):
+    """塔吉多账密登录；密码只用于本次换取凭据。"""
+
+    accountUid: str = Field(min_length=1, max_length=64)
+    phone: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class TokenCredentialOut(OutBase):
+    """凭据已写回账号的结果，不回显凭据原文。"""
 
     uid: str = ""
     field: str = ""
@@ -465,6 +623,10 @@ async def open_token_login(payload: TokenLoginOpenIn = Body(...)) -> TokenLoginO
     service, reason = _service("signflow.token.login", "Token 获取插件未启用")
     if service is None:
         return TokenLoginOpenOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginOpenOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
         result = await service(payload.accountUid, payload.phone)
@@ -495,6 +657,10 @@ async def send_token_login_code(
     service, reason = _service("signflow.token.login.send", "Token 获取插件未启用")
     if service is None:
         return TokenLoginSendOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginSendOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
         result = await service(
@@ -529,9 +695,13 @@ async def submit_token_login_code(
     service, reason = _service("signflow.token.login.submit", "Token 获取插件未启用")
     if service is None:
         return TokenLoginSubmitOut(code=400, status="error", message=reason)
+    if not await _token_supports_account_uid():
+        return TokenLoginSubmitOut(
+            code=400, status="error", message=_TOKEN_UPGRADE_MESSAGE
+        )
 
     try:
-        result = await service(payload.sessionId, payload.code)
+        result = await service(payload.sessionId, payload.code, payload.accountUid)
     except ValueError as error:
         return TokenLoginSubmitOut(code=400, status="error", message=str(error))
     except Exception:
@@ -544,6 +714,208 @@ async def submit_token_login_code(
         message=str(result.get("message") or "库街区凭据已保存"),
         uid=str(result.get("uid") or ""),
         field=str(result.get("field") or ""),
+    )
+
+
+@router.post(
+    "/token/qr/create",
+    summary="创建社区扫码登录",
+    response_model=TokenQrCreateOut,
+    dependencies=_writable,
+)
+async def create_token_qr(payload: TokenQrCreateIn = Body(...)) -> TokenQrCreateOut:
+    """创建森空岛或米游社扫码登录二维码，只返回本次会话所需信息。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return TokenQrCreateOut(code=400, status="error", message=reason)
+    provider = str(payload.provider or "").strip().lower()
+    if provider not in ("skland", "miyoushe"):
+        return TokenQrCreateOut(code=400, status="error", message="不支持的扫码平台")
+
+    try:
+        if provider == "skland":
+            from .protocols import skland
+
+            result = await skland.create_skland_qr_login(proxy=facade.proxy())
+        else:
+            from .protocols import miyoushe_qr
+
+            result = await miyoushe_qr.create_qr_login(proxy=facade.proxy())
+    except ValueError as error:
+        return TokenQrCreateOut(code=400, status="error", message=str(error))
+    except Exception as error:
+        logger.warning("创建 Token 二维码失败: %s", type(error).__name__)
+        return TokenQrCreateOut(
+            code=500, status="error", message="二维码创建失败，请稍后重试"
+        )
+
+    if not isinstance(result, dict):
+        return TokenQrCreateOut(
+            code=500, status="error", message="二维码服务返回格式无效"
+        )
+    error_message = str(result.get("error") or "").strip()
+    if error_message:
+        return TokenQrCreateOut(
+            code=500, status="error", message="二维码创建失败，请稍后重试"
+        )
+    if not all(
+        isinstance(result.get(key), str) and result[key]
+        for key in ("ticket", "qr_url", "device")
+    ):
+        return TokenQrCreateOut(
+            code=500, status="error", message="二维码服务返回数据不完整"
+        )
+    return TokenQrCreateOut(
+        ticket=result["ticket"],
+        qr_url=result["qr_url"],
+        device=result["device"],
+    )
+
+
+@router.post(
+    "/token/qr/check",
+    summary="轮询社区扫码状态",
+    response_model=TokenQrCheckOut,
+    dependencies=_writable,
+)
+async def check_token_qr(payload: TokenQrCheckIn = Body(...)) -> TokenQrCheckOut:
+    """轮询二维码状态；确认后按平台返回 scanCode 或完整 Cookie。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return TokenQrCheckOut(code=400, status="error", message=reason)
+    provider = str(payload.provider or "").strip().lower()
+    if provider not in ("skland", "miyoushe"):
+        return TokenQrCheckOut(code=400, status="error", message="不支持的扫码平台")
+
+    try:
+        if provider == "skland":
+            from .protocols import skland
+
+            result = await skland.check_skland_qr_status(
+                payload.ticket, payload.device, proxy=facade.proxy()
+            )
+        else:
+            from .protocols import miyoushe_qr
+
+            result = await miyoushe_qr.check_qr_status(
+                payload.ticket, payload.device, proxy=facade.proxy()
+            )
+    except ValueError as error:
+        return TokenQrCheckOut(code=400, status="Error", message=str(error))
+    except Exception as error:
+        logger.warning("查询 Token 二维码状态失败: %s", type(error).__name__)
+        return TokenQrCheckOut(
+            code=500, status="Error", message="二维码状态查询失败，请稍后重试"
+        )
+
+    if not isinstance(result, dict):
+        return TokenQrCheckOut(
+            code=500, status="Error", message="二维码状态响应格式无效"
+        )
+    status = str(result.get("status") or "Error")
+    message = str(result.get("message") or result.get("error") or "")
+    scan_code = result.get("scan_code")
+    cookies_str = result.get("cookies_str")
+    return TokenQrCheckOut(
+        status=status,
+        message=message,
+        scan_code=scan_code if isinstance(scan_code, str) else "",
+        cookies_str=cookies_str if isinstance(cookies_str, str) else "",
+    )
+
+
+@router.post(
+    "/token/qr/save",
+    summary="保存扫码得到的社区凭据",
+    response_model=TokenCredentialOut,
+    dependencies=_writable,
+)
+async def save_token_qr(payload: TokenQrSaveIn = Body(...)) -> TokenCredentialOut:
+    """把扫码确认后的凭据兑换并写入指定社区账号。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return TokenCredentialOut(code=400, status="error", message=reason)
+    account = facade.account(payload.accountUid)
+    if account is None:
+        return TokenCredentialOut(code=400, status="error", message="账号不存在")
+    provider = str(payload.provider or "").strip().lower()
+
+    try:
+        if provider == "skland":
+            from .protocols import skland
+
+            serialized = await skland.finalize_skland_qr_login(
+                payload.credential, proxy=facade.proxy()
+            )
+            skland.validate_skland_credential(serialized)
+            field = "SklandToken"
+        elif provider == "miyoushe":
+            from .protocols import miyoushe
+
+            miyoushe.validate_miyoushe_cookie(payload.credential)
+            serialized = payload.credential
+            field = "MiyousheToken"
+        else:
+            return TokenCredentialOut(
+                code=400, status="error", message="不支持的扫码平台"
+            )
+    except ValueError as error:
+        return TokenCredentialOut(code=400, status="error", message=str(error))
+    except Exception as error:
+        logger.warning("保存 Token 扫码凭据失败: %s", type(error).__name__)
+        return TokenCredentialOut(
+            code=500, status="error", message="Token 保存失败，请稍后重试"
+        )
+
+    try:
+        facade.update_account(account.uid, tokens={field: serialized})
+    except ValueError as error:
+        return TokenCredentialOut(code=400, status="error", message=str(error))
+    return TokenCredentialOut(uid=account.uid, field=field, message="Token 已保存")
+
+
+@router.post(
+    "/token/password/login",
+    summary="塔吉多账密获取 Token",
+    response_model=TokenCredentialOut,
+    dependencies=_writable,
+)
+async def password_token_login(
+    payload: TokenPasswordLoginIn = Body(...),
+) -> TokenCredentialOut:
+    """用塔吉多账号密码换取凭据并写入账号；不保存密码。"""
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return TokenCredentialOut(code=400, status="error", message=reason)
+    account = facade.account(payload.accountUid)
+    if account is None:
+        return TokenCredentialOut(code=400, status="error", message="账号不存在")
+
+    try:
+        from .protocols import taygedo
+
+        credential = await taygedo.login_taygedo_with_password(
+            payload.phone,
+            payload.password,
+            existing_raw=account.tokens.get("TaygedoToken", ""),
+            proxy=facade.proxy(),
+        )
+        serialized = taygedo.serialize_taygedo_credential(credential)
+        taygedo.validate_taygedo_credential(serialized)
+        facade.update_account(account.uid, tokens={"TaygedoToken": serialized})
+    except ValueError as error:
+        return TokenCredentialOut(code=400, status="error", message=str(error))
+    except Exception as error:
+        logger.warning("塔吉多账密获取 Token 失败: %s", type(error).__name__)
+        return TokenCredentialOut(
+            code=500, status="error", message="塔吉多登录失败，请稍后重试"
+        )
+    return TokenCredentialOut(
+        uid=account.uid, field="TaygedoToken", message="塔吉多 Token 已保存"
     )
 
 

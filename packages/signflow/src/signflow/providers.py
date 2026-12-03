@@ -63,8 +63,10 @@ class ProviderRun:
 
 @dataclass(frozen=True)
 class SignProvider:
-    """签到平台的账号字段、日志名与执行入口。"""
+    """签到平台的稳定标识、账号字段、日志名与执行入口。"""
 
+    platform_id: str
+    label_key: str
     token_field: str
     log_name: str
     runner: ProviderRunner
@@ -136,6 +138,8 @@ async def _run_miyoushe_provider(
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None,
+    *,
+    coin_enabled: bool = False,
 ) -> ProviderRun:
     from .protocols import miyoushe
 
@@ -152,6 +156,7 @@ async def _run_miyoushe_provider(
         account_name=account_name,
         account_uid=account_uid,
         on_credential_update=capture,
+        coin_enabled=coin_enabled,
     )
     updates.setdefault("MiyousheToken", updated_token)
     return ProviderRun(
@@ -262,6 +267,8 @@ def _platform_error_game(platform: str) -> ErrorGameResolver:
 
 
 SKLAND_PROVIDER = SignProvider(
+    platform_id="skland",
+    label_key="panel.platform.skland",
     token_field="SklandToken",
     log_name="森空岛",
     runner=_run_skland_provider,
@@ -269,6 +276,8 @@ SKLAND_PROVIDER = SignProvider(
     error_game=_platform_error_game("森空岛"),
 )
 MIYOUSHE_PROVIDER = SignProvider(
+    platform_id="miyoushe",
+    label_key="panel.platform.miyoushe",
     token_field="MiyousheToken",
     log_name="米游社",
     runner=_run_miyoushe_provider,
@@ -276,6 +285,8 @@ MIYOUSHE_PROVIDER = SignProvider(
     error_game=_platform_error_game("米游社"),
 )
 CLOUD_GENSHIN_PROVIDER = SignProvider(
+    platform_id="cloud_genshin",
+    label_key="panel.platform.cloudGenshin",
     token_field="CloudGenshinToken",
     log_name="云原神",
     runner=_run_cloud_genshin_provider,
@@ -283,6 +294,8 @@ CLOUD_GENSHIN_PROVIDER = SignProvider(
     error_game=_platform_error_game("米游社"),
 )
 KURO_PROVIDER = SignProvider(
+    platform_id="kuro",
+    label_key="panel.platform.kuro",
     token_field="KuroToken",
     log_name="库街区",
     runner=_run_kuro_provider,
@@ -290,6 +303,8 @@ KURO_PROVIDER = SignProvider(
     error_game=_platform_error_game("库街区"),
 )
 TAYGEDO_PROVIDER = SignProvider(
+    platform_id="taygedo",
+    label_key="panel.platform.taygedo",
     token_field="TaygedoToken",
     log_name="塔吉多",
     runner=_run_taygedo_provider,
@@ -324,7 +339,7 @@ def _empty_platform_result(
 
 def _normalize_result(item: object, account_name: str) -> dict[str, object]:
     raw = dict(item) if isinstance(item, dict) else {}
-    return {
+    result = {
         "account": str(raw.get("account") or account_name),
         "account_uid": str(raw.get("account_uid") or ""),
         "game": str(raw.get("game") or ""),
@@ -333,6 +348,10 @@ def _normalize_result(item: object, account_name: str) -> dict[str, object]:
         "reward": str(raw.get("reward") or ""),
         "reason": str(raw.get("reason") or ""),
     }
+    # 可选任务（如米游币）失败不能拉低游戏签到的完成判据，宿主靠这个标记区分。
+    if raw.get("_optional"):
+        result["_optional"] = True
+    return result
 
 
 def _decorate_provider_run(
@@ -405,6 +424,7 @@ async def run_provider(
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None = None,
+    coin_enabled: bool = False,
 ) -> ProviderRun:
     """执行一个平台的签到，把平台异常翻成结果，不让一条失败带垮整轮。"""
 
@@ -414,12 +434,21 @@ async def run_provider(
         resolved = _fallback_platform(provider) or None
 
     try:
-        run = await provider.runner(
-            token,
-            account_name,
-            account_uid,
-            on_credential_update,
-        )
+        if provider.platform_id == MIYOUSHE_PROVIDER.platform_id:
+            run = await provider.runner(
+                token,
+                account_name,
+                account_uid,
+                on_credential_update,
+                coin_enabled=coin_enabled,
+            )
+        else:
+            run = await provider.runner(
+                token,
+                account_name,
+                account_uid,
+                on_credential_update,
+            )
     except Exception as error:
         expected = _is_expected_provider_exception(error)
         reason = format_exception_reason(

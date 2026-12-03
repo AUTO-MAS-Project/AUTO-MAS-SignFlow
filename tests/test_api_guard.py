@@ -118,6 +118,7 @@ def test_all_routes_carry_the_guard() -> None:
     }
 
     assert guarded == {
+        "/api/plugin/signflow/metadata",
         "/api/plugin/signflow/notes/query",
         "/api/plugin/signflow/gacha/games",
         "/api/plugin/signflow/gacha/query",
@@ -127,6 +128,10 @@ def test_all_routes_carry_the_guard() -> None:
         "/api/plugin/signflow/token/login/open",
         "/api/plugin/signflow/token/login/send",
         "/api/plugin/signflow/token/login/submit",
+        "/api/plugin/signflow/token/qr/create",
+        "/api/plugin/signflow/token/qr/check",
+        "/api/plugin/signflow/token/qr/save",
+        "/api/plugin/signflow/token/password/login",
         "/api/plugin/signflow/accounts",
         "/api/plugin/signflow/accounts/{account_uid}",
         "/api/plugin/signflow/sign/run",

@@ -28,7 +28,7 @@ from collections.abc import Iterable
 from auto_mas_core import ExtensionPlugin
 
 from .config import TokenConfig
-from .credentials import TokenFacade
+from .credentials import TOKEN_ACTIONS, TokenFacade
 from .login import LoginFacade
 
 
@@ -49,6 +49,8 @@ class Plugin(ExtensionPlugin):
         "signflow.token.login": "open_login",
         "signflow.token.login.send": "send_login_code",
         "signflow.token.login.submit": "submit_login_code",
+        "signflow.token.login.account_uid": "supports_account_uid",
+        "signflow.token.capabilities": "capabilities",
     }
 
     def __init__(self, config=None, record=None) -> None:
@@ -61,6 +63,20 @@ class Plugin(ExtensionPlugin):
         """停用插件时收掉在途短信登录，别让定时器打到已停用的实例上。"""
 
         self._login.close()
+
+    def capabilities(self) -> dict[str, tuple[str, ...]]:
+        """返回凭据字段到实际动作的对照，供核心面板生成能力清单。"""
+
+        return dict(TOKEN_ACTIONS)
+
+    def supports_account_uid(self) -> bool:
+        """本版本提交登录验证码时支持账号归属校验。
+
+        核心插件据此识别旧版 Token 插件；旧版没有这个服务，必须在发码前
+        提示升级，不能到提交阶段才因三参调用报 500。
+        """
+
+        return True
 
     async def credential_status(
         self, account_ids: Iterable[str] | None = None
@@ -95,7 +111,12 @@ class Plugin(ExtensionPlugin):
 
         return await self._login.send(session_id, verification, automatic=automatic)
 
-    async def submit_login_code(self, session_id: str, code: str) -> dict[str, object]:
+    async def submit_login_code(
+        self,
+        session_id: str,
+        code: str,
+        account_uid: str | None = None,
+    ) -> dict[str, object]:
         """提交短信验证码，成功后把库街区凭据写回账号组。"""
 
-        return await self._login.finish(session_id, code)
+        return await self._login.finish(session_id, code, account_uid)

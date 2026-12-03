@@ -116,16 +116,16 @@ class CommunityFacade:
     def note_cache_ttl(self) -> float:
         """返回便笺缓存有效期（秒），供便笺插件统一按插件配置取用。
 
-        配置未绑定（插件尚未启用）或取值异常时退回 300 秒，与便笺插件的
-        默认缓存行为保持一致，不能让一个读配置的失败拖垮便笺查询。
+        配置未绑定（插件尚未启用）或取值异常时退回 240 秒；设置页已移除
+        缓存项，默认值与核心配置保持一致，不能让读配置失败拖垮便笺查询。
         """
 
         if self._note_cache_ttl is None:
-            return 300.0
+            return 240.0
         try:
             return float(self._note_cache_ttl())
         except Exception:
-            return 300.0
+            return 240.0
 
     def token_fields(self) -> tuple[str, ...]:
         """返回宿主登记的全部凭据字段名，顺序与平台注册表一致。"""

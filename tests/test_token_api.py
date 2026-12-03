@@ -64,8 +64,14 @@ class _Services:
             "signflow.token.login": "open_login",
             "signflow.token.login.send": "send_login_code",
             "signflow.token.login.submit": "submit_login_code",
+            "signflow.token.login.account_uid": "supports_account_uid",
         }
-        return getattr(self._plugin, mapping[name])
+        method = getattr(self._plugin, mapping[name], None)
+        if method is None:
+            from auto_mas_core import PluginError
+
+            raise PluginError(f"服务未注册: {name}")
+        return method
 
 
 class _Plugin:
@@ -79,6 +85,7 @@ class _Plugin:
         open_result=None,
         send_result=None,
         submit_result=None,
+        supports_account_uid: bool = True,
         error=None,
     ) -> None:
         self._status_result = status_result
@@ -86,7 +93,9 @@ class _Plugin:
         self._open_result = open_result or {}
         self._send_result = send_result or {}
         self._submit_result = submit_result or {}
+        self._supports_account_uid = supports_account_uid
         self._error = error
+        self.submit_calls: list[tuple[str, str, str | None]] = []
 
     async def credential_status(self, account_ids=None):
         """返回预置的状态盘点结果。"""
@@ -109,6 +118,11 @@ class _Plugin:
             raise self._error
         return self._open_result
 
+    def supports_account_uid(self) -> bool:
+        """返回预置的账号校验能力。"""
+
+        return self._supports_account_uid
+
     async def send_login_code(self, session_id, verification=None, *, automatic=False):
         """返回预置的短信发送结果。"""
 
@@ -116,9 +130,10 @@ class _Plugin:
             raise self._error
         return self._send_result
 
-    async def submit_login_code(self, session_id, code):
-        """返回预置的登录结果。"""
+    async def submit_login_code(self, session_id, code, account_uid=None):
+        """返回预置的登录结果，并记录代发参数。"""
 
+        self.submit_calls.append((session_id, code, account_uid))
         if self._error is not None:
             raise self._error
         return self._submit_result
@@ -304,6 +319,35 @@ def test_login_open_reports_missing_plugin(monkeypatch) -> None:
     assert result.message == "Token 获取插件未启用"
 
 
+def test_login_open_rejects_outdated_token_plugin(monkeypatch) -> None:
+    """旧 Token 没有账号校验能力时，必须在发码前提示升级。"""
+
+    _patch(monkeypatch, _Services(_Plugin(supports_account_uid=False)))
+
+    result = asyncio.run(
+        open_token_login(TokenLoginOpenIn(accountUid="a", phone="13800000000"))
+    )
+
+    assert result.code == 400
+    assert "版本过旧" in result.message
+    assert "升级" in result.message
+
+
+def test_login_open_rejects_plugin_without_account_uid_service(monkeypatch) -> None:
+    """真正没有该服务的旧 Token 也不能落到 AttributeError。"""
+
+    plugin = _Plugin()
+    plugin.supports_account_uid = None
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        open_token_login(TokenLoginOpenIn(accountUid="a", phone="13800000000"))
+    )
+
+    assert result.code == 400
+    assert "版本过旧" in result.message
+
+
 def test_login_send_marks_partial_when_auto_failed(monkeypatch) -> None:
     """自动验证没跑通时 sent=False，状态是 partial 而不是错误。"""
 
@@ -377,6 +421,41 @@ def test_login_submit_returns_saved_field(monkeypatch) -> None:
     assert result.uid == "a"
     assert result.field == "KuroToken"
     assert result.message == "库街区凭据已保存"
+
+
+def test_login_submit_forwards_account_uid(monkeypatch) -> None:
+    """提交阶段必须把当前账号 UID 传给 Token 插件做二次校验。"""
+
+    plugin = _Plugin(
+        submit_result={"uid": "a", "field": "KuroToken", "message": "库街区凭据已保存"}
+    )
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        submit_token_login_code(
+            TokenLoginSubmitIn(sessionId="s1", code="123456", accountUid="a")
+        )
+    )
+
+    assert result.code == 200
+    assert plugin.submit_calls == [("s1", "123456", "a")]
+
+
+def test_login_submit_rejects_outdated_token_plugin(monkeypatch) -> None:
+    """旧 Token 只接收两个参数，提交时必须在调用前拦成可读提示。"""
+
+    plugin = _Plugin(supports_account_uid=False)
+    _patch(monkeypatch, _Services(plugin))
+
+    result = asyncio.run(
+        submit_token_login_code(
+            TokenLoginSubmitIn(sessionId="s1", code="123456", accountUid="a")
+        )
+    )
+
+    assert result.code == 400
+    assert "版本过旧" in result.message
+    assert plugin.submit_calls == []
 
 
 def test_login_submit_hides_internal_error(monkeypatch) -> None:

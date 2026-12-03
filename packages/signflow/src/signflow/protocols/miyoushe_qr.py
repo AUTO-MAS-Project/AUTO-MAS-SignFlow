@@ -363,7 +363,7 @@ async def _supplement_qr_tokens(
 ) -> None:
     """按 Passport 协议补取缺少的 Token，派生失败不丢弃已取得的凭据。"""
 
-    from .miyoushe import PASSPORT_COOKIE_URL
+    from .miyoushe import PASSPORT_COOKIE_URL, exchange_miyoushe_web_cookies
 
     _add_qr_cookie_aliases(cookie_parts)
     stoken = cookie_parts.get("stoken_v2") or cookie_parts.get("stoken")
@@ -378,6 +378,31 @@ async def _supplement_qr_tokens(
     )
     if not stoken or not mid or not uid:
         return
+
+    # App 扫码拿到的 stoken 直接调用 getLTokenBySToken /
+    # getCookieAccountInfoBySToken 常返回 -464 / 1002。先模拟一次网页扫码，
+    # 从 Set-Cookie 取回整套 web 凭据，再决定是否还需要旧接口补全。
+    if not cookie_parts.get("cookie_token") or not cookie_parts.get("ltoken"):
+        try:
+            web_cookies = await exchange_miyoushe_web_cookies(
+                stoken,
+                mid,
+                uid,
+                device_id=device,
+                proxy=proxy,
+            )
+        except Exception as error:
+            logger.warning(
+                format_exception_reason(
+                    error, stage="扫码补全网页凭据失败", include_message=False
+                )
+            )
+        else:
+            for key, value in web_cookies.items():
+                if value:
+                    cookie_parts.setdefault(key, value)
+            _add_qr_cookie_aliases(cookie_parts)
+
     pending = tuple(
         (field, url)
         for field, url in (

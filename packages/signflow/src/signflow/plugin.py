@@ -63,7 +63,11 @@ class Plugin(ExtensionPlugin):
 
         super().__init__(config=config, record=record)
         self._facade = CommunityFacade(self._note_cache_ttl)
-        self._sign = SignFacade(self._facade)
+        self._sign = SignFacade(
+            self._facade,
+            # 设置页已移除「签到米游币」开关，米游币每日任务固定启用。
+            coin_enabled=lambda: True,
+        )
         self._reports = ReportStore()
         self._scheduler = SignScheduler(self)
 
@@ -72,21 +76,25 @@ class Plugin(ExtensionPlugin):
 
         settings = getattr(self.config, "Sign", None)
         if settings is None:
-            return SimpleNamespace(enabled=False, time="08:00", notify=False)
+            return SimpleNamespace(
+                enabled=False, time="08:00", notify=False, run_on_startup=False
+            )
         return SimpleNamespace(
             enabled=settings.Enabled,
             time=settings.Time,
             notify=settings.Notify,
+            run_on_startup=bool(getattr(settings, "RunOnStartup", False)),
         )
 
     def _note_cache_ttl(self) -> float:
-        """读取本插件配置里的便笺缓存有效期（秒）。
+        """读取便笺缓存有效期（秒），未配置时默认 240 秒。
 
-        便笺缓存由 `signflow-notes` 持有，但缓存策略属于核心插件的配置面，
-        所以由核心把配置值经门面交给它，避免两边各存一份默认值。
+        便笺缓存由 `signflow-notes` 持有，缓存策略属于内部配置；设置页已
+        移除该项，核心仍按配置值经门面转交，保证旧配置可兼容读取。
         """
 
-        return float(self.config.Cache.ActivityTtlSeconds)
+        cache = getattr(self.config, "Cache", None)
+        return float(getattr(cache, "ActivityTtlSeconds", 240))
 
     def community(self) -> CommunityFacade:
         """返回社区账号与凭据门面，供附属插件取用。
@@ -113,15 +121,23 @@ class Plugin(ExtensionPlugin):
         return results
 
     async def on_enable(self) -> None:
-        """插件启用时把宿主账号搬进来。
+        """插件启用时把宿主账号与签到开关搬进来。
 
-        只搬一次：迁完落 `.migrated` 标记，用户之后在插件里增删账号不会被
-        旧配置覆盖。宿主已经把 `GameSign_Accounts` 删掉的版本上这里是空操作。
+        账号只搬一次：迁完落 `.migrated` 标记，用户之后在插件里增删账号不会
+        被旧配置覆盖。签到/通知/启动开关也只在首次接管时继承宿主旧值，避免
+        用户原来关掉的自动签到被重新打开，或宿主与插件同时各跑一条签到链。
         """
 
+        from .handoff import apply_host_handoff
         from .migrate import migrate_host_accounts
 
         await super().on_enable()
+
+        if await apply_host_handoff(self):
+            from auto_mas_core.host.utils import get_logger
+
+            get_logger("游戏社区").info("已从宿主配置接管签到与通知开关")
+
         count = migrate_host_accounts(self._facade.store)
         if count:
             from auto_mas_core.host.utils import get_logger

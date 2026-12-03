@@ -70,6 +70,22 @@ PASSPORT_COOKIE_URL = (
     "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken"
 )
 
+# Passport App 扫码得到的 stoken 不能直接换取 cookie_token 时，用网页扫码
+# 链路模拟一次「扫码 + 确认」，再从 Set-Cookie 取 web 凭据。
+PASSPORT_WEB_CREATE_QR_URL = (
+    "https://passport-api.mihoyo.com/account/ma-cn-passport/web/createQRLogin"
+)
+PASSPORT_APP_SCAN_QR_URL = (
+    "https://passport-api.mihoyo.com/account/ma-cn-passport/app/scanQRLogin"
+)
+PASSPORT_APP_CONFIRM_QR_URL = (
+    "https://passport-api.mihoyo.com/account/ma-cn-passport/app/confirmQRLogin"
+)
+PASSPORT_WEB_QUERY_QR_URL = (
+    "https://passport-api.mihoyo.com/account/ma-cn-passport/web/queryQRLoginStatus"
+)
+PASSPORT_QR_SALT = "dDIQHbKOdaPaLuvQKVzUzqdeCaxjtaPV"
+
 # DS 签名 Salt（对齐 MihoyoBBSTools）
 SALT_WEB = "DlOUwIupfU6YespEUWDJmXtutuXV6owG"  # web 端 salt（游戏社区 GET 请求）
 SALT_DATA = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"  # 有 body/query 的请求（x6）
@@ -460,6 +476,143 @@ def validate_miyoushe_cookie(cookie: str) -> None:
     raise ValueError("Cookie 缺少认证字段 (cookie_token 或 stoken)")
 
 
+# ==================== 网页扫码换取凭据 ====================
+
+
+def _passport_qr_ds(body: str) -> str:
+    """生成 Passport 网页扫码链路使用的 DS。"""
+
+    timestamp = str(int(time.time()))
+    nonce = str(random.randint(100000, 200000))
+    digest = hashlib.md5(
+        (f"salt={PASSPORT_QR_SALT}&t={timestamp}&r={nonce}&b={body}&q=").encode()
+    ).hexdigest()
+    return f"{timestamp},{nonce},{digest}"
+
+
+def _passport_qr_headers(
+    device_id: str,
+    body: str,
+    cookie: str = "",
+) -> dict[str, str]:
+    """构建与 Passport 网页扫码一致的请求头。"""
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 miHoYoBBS/2.90.1 Capture/2.2.0",
+        "Accept": "*/*",
+        "Accept-Language": "zh-cn",
+        "Content-Type": "application/json",
+        "x-rpc-client_type": "2",
+        "x-rpc-app_version": "2.90.1",
+        "x-rpc-device_id": device_id,
+        "x-rpc-device_name": "Xiaomi MI 6",
+        "x-rpc-device_model": "MI 6",
+        "x-rpc-sys_version": "12",
+        "x-rpc-game_biz": "bbs_cn",
+        "x-rpc-app_id": "bll8iq97cem8",
+        "x-rpc-sdk_version": "2.90.1",
+        "x-rpc-account_version": "2.90.1",
+        "DS": _passport_qr_ds(body),
+    }
+    if cookie:
+        headers["Cookie"] = cookie
+    return headers
+
+
+def _cookies_from_set_cookie(headers: object) -> dict[str, str]:
+    """从响应头提取 Cookie 键值，不记录任何值。"""
+
+    cookies: dict[str, str] = {}
+    get_list = getattr(headers, "get_list", None)
+    raw_headers = get_list("set-cookie") if callable(get_list) else []
+    for raw in raw_headers:
+        pair = str(raw).split(";", 1)[0]
+        if "=" not in pair:
+            continue
+        key, value = pair.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            cookies[key] = value
+    return cookies
+
+
+async def exchange_miyoushe_web_cookies(
+    stoken: str,
+    mid: str,
+    stuid: str,
+    device_id: str = "",
+    proxy: str | None = None,
+) -> dict[str, str]:
+    """用 App 扫码 stoken 模拟网页扫码，换回 web Cookie。
+
+    米游社 App 扫码返回的 stoken 不能稳定地直接调用
+    ``getCookieAccountInfoBySToken``；官方网页登录链路仍可按
+    「创建网页二维码 → 模拟 App 扫码/确认 → 查询状态」拿到
+    Set-Cookie 中的 ``cookie_token_v2``。本函数只返回凭据字段，
+    不写日志、不落盘。
+    """
+
+    device = device_id or _generate_device_id(stoken + mid)
+    auth_cookie = f"stoken={stoken}; mid={mid}; stuid={stuid}"
+    resolved_proxy = proxy if proxy is not None else Config.proxy
+
+    async with create_community_client(proxy=resolved_proxy) as client:
+        body = "{}"
+        response = await client.post(
+            PASSPORT_WEB_CREATE_QR_URL,
+            headers=_passport_qr_headers(device, body),
+            content=body,
+            timeout=20.0,
+        )
+        payload = _safe_json_parse(response)
+        data = payload.get("data") if isinstance(payload, dict) else None
+        ticket = str(data.get("ticket") or "").strip() if isinstance(data, dict) else ""
+        if payload.get("retcode") != 0 or not ticket:
+            raise ValueError("网页扫码创建失败，未取得 ticket")
+
+        for url, stage in (
+            (PASSPORT_APP_SCAN_QR_URL, "模拟扫码"),
+            (PASSPORT_APP_CONFIRM_QR_URL, "模拟确认"),
+        ):
+            body = json.dumps(
+                {"ticket": ticket, "token_types": ["4"]},
+                separators=(",", ":"),
+            )
+            response = await client.post(
+                url,
+                headers=_passport_qr_headers(device, body, auth_cookie),
+                content=body,
+                timeout=20.0,
+            )
+            payload = _safe_json_parse(response)
+            if payload.get("retcode") != 0:
+                raise ValueError(
+                    f"网页扫码{stage}失败: {payload.get('message') or '未知错误'}"
+                )
+
+        for _ in range(5):
+            body = json.dumps({"ticket": ticket}, separators=(",", ":"))
+            response = await client.post(
+                PASSPORT_WEB_QUERY_QR_URL,
+                headers=_passport_qr_headers(device, body),
+                content=body,
+                timeout=20.0,
+            )
+            payload = _safe_json_parse(response)
+            data = payload.get("data") if isinstance(payload, dict) else None
+            status = str(data.get("status") or "") if isinstance(data, dict) else ""
+            if status.lower() == "confirmed":
+                cookies = _cookies_from_set_cookie(response.headers)
+                token = cookies.get("cookie_token") or cookies.get("cookie_token_v2")
+                if not token:
+                    raise ValueError("网页扫码已确认，但响应未返回 cookie_token")
+                return cookies
+            await asyncio.sleep(1.0)
+
+    raise ValueError("网页扫码确认超时")
+
+
 # ==================== Token 派生 ====================
 
 
@@ -528,6 +681,7 @@ async def miyoushe_sign_in(
     account_name: str = "",
     account_uid: str = "",
     on_credential_update: Callable[[str], Awaitable[None]] | None = None,
+    coin_enabled: bool = False,
 ) -> list[dict[str, object]]:
     """米游社社区签到
 
@@ -543,6 +697,7 @@ async def miyoushe_sign_in(
         account_name: AUTO-MAS 账号组别名
         account_uid: AUTO-MAS 账号组 UUID
         on_credential_update: 凭据被替换后的可选回写回调
+        coin_enabled: 是否在同一次米游社签到内追加米游币每日任务
 
     Returns:
         签到结果列表，每项包含 account, game, platform, status, reward, reason
@@ -586,34 +741,55 @@ async def miyoushe_sign_in(
             effective_cookies["cookie_token"] = cookies["cookie_token_v2"]
         logger.debug("使用 cookie_token/cookie_token_v2 + UID 认证")
     elif cookies.get("stoken") and cookies.get("mid"):
-        # 策略 3: stoken_v2 + mid，派生 cookie_token
-        logger.info("缺少 cookie_token，尝试从 stoken 派生")
+        # 策略 3: stoken_v2 + mid，优先走网页扫码链路换回整套 web Cookie。
+        # 只补 cookie_token 不足以通过角色接口，必须同时带上 ltoken_v2、
+        # ltuid_v2 等网页凭据。
+        logger.info("缺少 cookie_token，尝试从 stoken 换取网页凭据")
         try:
-            derived_token, derived_uid = await derive_miyoushe_cookie_token(
+            web_cookies = await exchange_miyoushe_web_cookies(
                 cookies["stoken"],
                 cookies["mid"],
                 stuid,
-                proxy,
+                device_id=device_id,
+                proxy=proxy,
             )
+            effective_cookies.update(web_cookies)
+            derived_token = web_cookies.get("cookie_token") or web_cookies.get(
+                "cookie_token_v2"
+            )
+            if not derived_token:
+                raise ValueError("网页凭据缺少 cookie_token")
             effective_cookies["cookie_token"] = derived_token
-            if derived_uid:
-                _ensure_uid_aliases(effective_cookies, derived_uid)
+            _ensure_uid_aliases(effective_cookies, stuid)
             updated_cookie = _build_cookie_str(effective_cookies)
-        except Exception as e:
-            reason = _log_miyoushe_exception(
-                "从 stoken 派生 cookie_token 失败",
-                e,
-            )
-            return [
-                {
-                    "account": f"{stuid}/米游社",
-                    "game": "米游社",
-                    "platform": "米游社",
-                    "status": "失败",
-                    "reward": "",
-                    "reason": reason,
-                }
-            ]
+        except Exception:
+            logger.info("网页扫码换取凭据失败，回退直接派生")
+            try:
+                derived_token, derived_uid = await derive_miyoushe_cookie_token(
+                    cookies["stoken"],
+                    cookies["mid"],
+                    stuid,
+                    proxy,
+                )
+                effective_cookies["cookie_token"] = derived_token
+                if derived_uid:
+                    _ensure_uid_aliases(effective_cookies, derived_uid)
+                updated_cookie = _build_cookie_str(effective_cookies)
+            except Exception as fallback_error:
+                reason = _log_miyoushe_exception(
+                    "从 stoken 派生 cookie_token 失败",
+                    fallback_error,
+                )
+                return [
+                    {
+                        "account": f"{stuid}/米游社",
+                        "game": "米游社",
+                        "platform": "米游社",
+                        "status": "失败",
+                        "reward": "",
+                        "reason": reason,
+                    }
+                ]
     elif cookies.get("stoken"):
         # 策略 4: stoken_v1 无 mid，无法派生
         logger.warning(
@@ -830,6 +1006,24 @@ async def miyoushe_sign_in(
         # 间隔防风控（对齐 MihoyoBBSTools：随机 2-8 秒）
         if index < len(roles) - 1:
             await asyncio.sleep(random.uniform(2.0, 8.0))
+
+    # 米游币是账号级可选任务，复用本轮已刷新过的 Cookie，并且只影响自己的
+    # 结果行；任务失败不能回滚或清空游戏签到结果。
+    if coin_enabled:
+        try:
+            from .miyoushe_coin import run_miyoushe_coin_tasks
+
+            coin_result = await run_miyoushe_coin_tasks(
+                effective_cookie,
+                account_name=account_name,
+                account_uid=account_uid,
+                proxy=proxy,
+            )
+        except Exception:
+            logger.exception("米游币任务执行失败，已保留米游社游戏签到结果")
+        else:
+            if coin_result:
+                results.insert(0, coin_result)
 
     await report_credential_update()
 
