@@ -244,8 +244,13 @@ def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> Non
     assert failure[0]["account_uid"] == "uid-1"
 
 
-def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
-    """自动签到每天只试一次：失败也要记当天，避免后续任务反复重试。"""
+def test_auto_run_does_not_mark_signed_when_every_platform_failed(
+    monkeypatch: Any,
+) -> None:
+    """整轮失败不写日期。
+
+    写下去的话，用户当天既等不到自动重试，手动签到也只会得到「今日已签到」。
+    """
 
     community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
     _install(
@@ -261,6 +266,37 @@ def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
                         "platform": "森空岛",
                         "status": "失败",
                         "reason": "登录失效",
+                    }
+                ],
+                platforms=("森空岛",),
+            )
+        },
+    )
+
+    asyncio.run(SignFacade(community).run())
+
+    assert community.marked == []
+
+
+def test_auto_run_marks_signed_when_the_platform_was_already_signed(
+    monkeypatch: Any,
+) -> None:
+    """已签到／跳过也算有结论，自动签到不该为它再跑一天。"""
+
+    community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
+    _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/森空岛",
+                        "account_uid": "uid-1",
+                        "game": "明日方舟",
+                        "platform": "森空岛",
+                        "status": "已签到",
+                        "reason": "",
                     }
                 ],
                 platforms=("森空岛",),

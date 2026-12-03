@@ -106,7 +106,11 @@ def test_complete_panel_identity_passes() -> None:
 
 
 def test_all_routes_carry_the_guard() -> None:
-    """读写端点都要挂守卫，防止以后加路由时漏掉。"""
+    """除旧整页入口外，每条路由都要挂守卫。
+
+    这里用「全部路径减去已挂守卫的路径」来断言，而不是把已挂守卫的集合写死：
+    后者对新增路由是盲的——新路由压根没进集合，断言照样通过。
+    """
 
     guarded = {
         route.path
@@ -116,6 +120,16 @@ def test_all_routes_carry_the_guard() -> None:
             for item in route.dependencies
         )
     }
+
+    all_paths = {
+        route.path
+        for route in router.routes
+        if getattr(route, "path", "").startswith("/api/plugin/signflow")
+    }
+
+    # /page 是给浏览器直接打开的旧整页，拿不到面板身份头，只能豁免。
+    assert all_paths - guarded == {"/api/plugin/signflow/page"}
+    assert guarded - all_paths == set()
 
     assert guarded == {
         "/api/plugin/signflow/metadata",

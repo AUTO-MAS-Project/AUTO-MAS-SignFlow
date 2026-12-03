@@ -58,7 +58,7 @@ class SignFields(ConfigGroup):
     Time: str = Field(
         default="08:00",
         pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
-        description="每日签到时间（HH:MM）",
+        description="每日签到时间（HH:MM，东八区）",
     )
     Notify: bool = Field(
         default=True,

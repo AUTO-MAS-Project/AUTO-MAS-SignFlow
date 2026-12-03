@@ -39,7 +39,21 @@ import httpx
 SMS_URL = "https://api.kurobbs.com/user/getSmsCode"
 LOGIN_URL = "https://api.kurobbs.com/user/sdkLogin"
 
-__all__ = ["LOGIN_URL", "SMS_URL", "login_with_sms", "request_sms"]
+__all__ = [
+    "LOGIN_URL",
+    "SMS_URL",
+    "SmsLoginRejected",
+    "login_with_sms",
+    "request_sms",
+]
+
+
+class SmsLoginRejected(ValueError):
+    """上游业务码不是 200：验证码错、被风控、参数不对。
+
+    与网络故障分开，是为了让调用方只把「验证码不对」算进尝试次数——
+    断网一次就烧掉用户一次机会并不合理。
+    """
 
 
 def _headers(device: str, distinct: str) -> dict[str, str]:
@@ -63,7 +77,7 @@ def _check(response: httpx.Response, stage: str) -> dict[str, Any]:
     code = str(payload.get("code", ""))
     if not response.is_success or code != "200":
         safe_code = code if code.isdigit() and len(code) <= 8 else "未知"
-        raise ValueError(
+        raise SmsLoginRejected(
             f"库街区{stage}未完成（code={safe_code}），请检查验证码或稍后重试"
         )
     return payload

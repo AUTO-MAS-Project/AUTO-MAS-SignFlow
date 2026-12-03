@@ -335,7 +335,7 @@ def test_finish_requires_sent_code(monkeypatch) -> None:
 
         session_id = (await facade.open("acc", "13800000000"))["sessionId"]
         with pytest.raises(ValueError, match="请先发送短信验证码"):
-            await facade.finish(session_id, "123456")
+            await facade.finish(session_id, "123456", "acc")
         facade.close()
 
     asyncio.run(_scenario())
@@ -353,7 +353,7 @@ def test_finish_rejects_bad_code_shape(monkeypatch) -> None:
         session_id = (await facade.open("acc", "13800000000"))["sessionId"]
         await facade.send(session_id, _verification())
         with pytest.raises(ValueError, match="六位短信验证码"):
-            await facade.finish(session_id, "1234")
+            await facade.finish(session_id, "1234", "acc")
         facade.close()
 
     asyncio.run(_scenario())
@@ -371,14 +371,14 @@ def test_finish_persists_credential_and_closes_session(monkeypatch) -> None:
 
         session_id = (await facade.open("acc", "13800000000"))["sessionId"]
         await facade.send(session_id, _verification())
-        result = await facade.finish(session_id, "123456")
+        result = await facade.finish(session_id, "123456", "acc")
         assert result == {
             "uid": "acc",
             "field": "KuroToken",
             "message": "库街区凭据已保存",
         }
         with pytest.raises(ValueError, match="已过期"):
-            await facade.finish(session_id, "123456")
+            await facade.finish(session_id, "123456", "acc")
 
     asyncio.run(_scenario())
     assert _PERSISTED == [("acc", "KuroToken", "{kuro}")]
@@ -409,6 +409,24 @@ def test_finish_rejects_session_from_other_account(monkeypatch) -> None:
     assert login_calls == []
 
 
+def test_finish_needs_the_account_uid(monkeypatch) -> None:
+    """省略 accountUid 不能绕过归属校验。"""
+
+    facade = _patch(monkeypatch)
+    _stub_sms(monkeypatch)
+
+    async def _scenario():
+        """发码后不带账号标识提交。"""
+
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        await facade.send(session_id, _verification())
+        with pytest.raises(ValueError, match="缺少账号标识"):
+            await facade.finish(session_id, "123456")
+        facade.close()
+
+    asyncio.run(_scenario())
+
+
 def test_finish_stops_after_attempt_limit(monkeypatch) -> None:
     """连续输错到上限就要求重新发码，不再打上游接口。"""
 
@@ -419,7 +437,7 @@ def test_finish_stops_after_attempt_limit(monkeypatch) -> None:
     async def _wrong(**kwargs):
         """模拟验证码错误。"""
 
-        raise ValueError("库街区登录未完成（code=1001）")
+        raise login.kuro_api.SmsLoginRejected("库街区登录未完成（code=1001）")
 
     monkeypatch.setattr(login.kuro_api, "login_with_sms", _wrong)
 
@@ -430,13 +448,39 @@ def test_finish_stops_after_attempt_limit(monkeypatch) -> None:
         await facade.send(session_id, _verification())
         for _ in range(MAX_ATTEMPTS):
             with pytest.raises(ValueError, match="未完成"):
-                await facade.finish(session_id, "123456")
+                await facade.finish(session_id, "123456", "acc")
         with pytest.raises(ValueError, match="尝试次数已用完"):
-            await facade.finish(session_id, "123456")
+            await facade.finish(session_id, "123456", "acc")
         facade.close()
 
     asyncio.run(_scenario())
     assert calls == []
+
+
+def test_finish_keeps_attempts_for_network_errors(monkeypatch) -> None:
+    """断网只该失败，不该消耗用户的验证码机会。"""
+
+    facade = _patch(monkeypatch)
+    _stub_sms(monkeypatch)
+
+    async def _offline(**kwargs):
+        """模拟请求失败。"""
+
+        raise ValueError("库街区登录请求失败，请检查网络后重试")
+
+    monkeypatch.setattr(login.kuro_api, "login_with_sms", _offline)
+
+    async def _scenario():
+        """连续断网超过上限仍能继续尝试。"""
+
+        session_id = (await facade.open("acc", "13800000000"))["sessionId"]
+        await facade.send(session_id, _verification())
+        for _ in range(MAX_ATTEMPTS + 1):
+            with pytest.raises(ValueError, match="请检查网络"):
+                await facade.finish(session_id, "123456", "acc")
+        facade.close()
+
+    asyncio.run(_scenario())
 
 
 def test_close_drops_sessions(monkeypatch) -> None:

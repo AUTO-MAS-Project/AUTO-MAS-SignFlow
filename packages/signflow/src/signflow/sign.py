@@ -49,6 +49,10 @@ logger = get_logger("游戏社区签到")
 # 宿主私有契约，判据集中在本模块，供完成日期标记使用。
 SIGN_SUCCESS_STATUSES: tuple[str, ...] = ("成功", "已签到")
 
+# 「本轮已经有结论」比「成功」宽一档：跳过（今天已经签过）也算有结论。
+# 调度器据此判断要不要重试——只有整轮都是失败才值得再试一次。
+SETTLED_STATUSES: frozenset[str] = frozenset((*SIGN_SUCCESS_STATUSES, "跳过"))
+
 # 多账号签到时的并发上限：每个账号的各个平台互不依赖，但一次性把
 # 「账号数 × 平台数」个请求同时打出去，既容易触发社区风控，也会让宿主
 # 的日志与通知在一瞬间堆在一起。四个是经验值，先固定，不做成配置项。
@@ -330,15 +334,22 @@ class SignFacade:
                     for platform in platforms
                 )
 
-            # 自动签到每天只尝试一次。失败也要记住当天的尝试，避免后续 MAS 任务反复请求；
-            # 手动签到使用 force=True，仍只在所有已配置平台完成后更新日期。
+            # 只有真正签成功（或本来就已经签过）才记住当天：整轮失败若也写下
+            # 日期，用户当天既等不到自动重试，手动签到也只会得到「今日已签到」。
+            any_platform_succeeded = any(
+                str(row.get("status") or "") in SETTLED_STATUSES
+                for row in results
+                if str(row.get("account_uid") or "") == account_uid
+            )
             all_platforms_signed = all_enabled_platforms_signed(
                 results,
                 account_uid=account_uid,
                 enabled_platforms=enabled_platforms,
             )
-            should_mark_signed = bool(enabled_platforms) and (
-                not force or all_platforms_signed
+            should_mark_signed = (
+                bool(enabled_platforms)
+                and any_platform_succeeded
+                and (not force or all_platforms_signed)
             )
             if should_mark_signed:
                 try:

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+from pydantic import ValidationError
 from signflow.api import (
     TokenLoginOpenIn,
     TokenLoginSendIn,
@@ -414,13 +416,22 @@ def test_login_submit_returns_saved_field(monkeypatch) -> None:
     )
 
     result = asyncio.run(
-        submit_token_login_code(TokenLoginSubmitIn(sessionId="s1", code="123456"))
+        submit_token_login_code(
+            TokenLoginSubmitIn(sessionId="s1", code="123456", accountUid="a")
+        )
     )
 
     assert result.code == 200
     assert result.uid == "a"
     assert result.field == "KuroToken"
     assert result.message == "库街区凭据已保存"
+
+
+def test_login_submit_requires_account_uid() -> None:
+    """账号 UID 是必填项，少传就是校验失败而不是「跳过归属校验」。"""
+
+    with pytest.raises(ValidationError):
+        TokenLoginSubmitIn(sessionId="s1", code="123456")
 
 
 def test_login_submit_forwards_account_uid(monkeypatch) -> None:
@@ -464,7 +475,9 @@ def test_login_submit_hides_internal_error(monkeypatch) -> None:
     _patch(monkeypatch, _Services(_Plugin(error=RuntimeError("boom"))))
 
     result = asyncio.run(
-        submit_token_login_code(TokenLoginSubmitIn(sessionId="s1", code="123456"))
+        submit_token_login_code(
+            TokenLoginSubmitIn(sessionId="s1", code="123456", accountUid="a")
+        )
     )
 
     assert result.code == 500

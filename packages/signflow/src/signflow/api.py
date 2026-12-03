@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from inspect import isawaitable
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from auto_mas_core import Plugin, PluginError
@@ -36,7 +37,7 @@ from auto_mas_core.host.models_schema import OutBase
 from auto_mas_core.host.utils import get_logger
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 __all__ = ["require_host_ui", "router"]
 
@@ -54,7 +55,11 @@ def require_host_ui(request: Request) -> None:
     宿主桥转发 `panel.request` 时会带上 `X-Plugin-Ui-Provider/Activation/Page`，
     但宿主自己的页面不发这些头，所以这里只做「带了就必须自洽」的校验：来源端口
     不是本机、Origin 不是本机、面板身份指向别的插件，或只给了部分头，一律拒绝。
-    这样既不打断现有页面，也挡掉跨站页面与本机其它程序顺手调用写接口。
+    这样既不打断现有页面，也能挡住跨站页面。
+
+    注意这只是防御性收窄，**不构成授权边界**：三个头由调用方自己填写，本机
+    其它进程照抄一遍即可通过。真正的面板身份校验在宿主侧（激活会话与页面
+    绑定），插件这一层只负责拒绝明显不该来的跨站请求。
     """
 
     client = request.client
@@ -543,11 +548,10 @@ class TokenLoginSubmitIn(BaseModel):
 
     sessionId: str = Field(min_length=1, max_length=128, description="会话号")
     code: str = Field(min_length=6, max_length=6, description="六位短信验证码")
-    accountUid: str | None = Field(
-        default=None,
+    accountUid: str = Field(
         min_length=1,
         max_length=64,
-        description="当前账号组 UID；用于拒绝把会话提交到别的账号",
+        description="当前账号组 UID；必填，用于拒绝把会话提交到别的账号",
     )
 
 
@@ -593,7 +597,7 @@ class TokenQrSaveIn(BaseModel):
 
     accountUid: str = Field(min_length=1, max_length=64)
     provider: str = Field(min_length=1, max_length=32)
-    credential: str = Field(min_length=1)
+    credential: str = Field(min_length=1, max_length=8192)
 
 
 class TokenPasswordLoginIn(BaseModel):
@@ -949,7 +953,7 @@ class AccountUpdateIn(BaseModel):
 
     name: str | None = None
     enabled: bool | None = None
-    tokens: dict[str, str] | None = None
+    tokens: dict[str, Annotated[str, StringConstraints(max_length=8192)]] | None = None
     deviceId: str | None = None
     deviceFp: str | None = None
 

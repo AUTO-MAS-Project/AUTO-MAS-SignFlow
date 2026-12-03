@@ -275,7 +275,9 @@ class LoginFacade:
         """校验验证码、换凭据并写回账号。"""
 
         session = self._require(session_id)
-        if account_uid is not None and str(account_uid) != session.account_uid:
+        if account_uid is None:
+            raise ValueError("缺少账号标识，请重新发送验证码")
+        if str(account_uid) != session.account_uid:
             raise ValueError("登录会话不属于当前账号，请重新发送验证码")
         if session.busy:
             raise ValueError("登录请求正在执行，请稍候")
@@ -288,23 +290,34 @@ class LoginFacade:
             raise ValueError("验证码尝试次数已用完，请重新发送")
 
         proxy = _community().proxy()
-        if not session.credential:
-            session.attempts += 1
-            session.credential = await kuro_api.login_with_sms(
-                phone=session.phone,
-                code=value,
-                device=session.device,
-                distinct=session.distinct,
-                proxy=proxy,
-            )
+        # 整个换凭据过程占住会话：两个并发的提交会互相覆盖结果、重复写盘，
+        # 也会把同一条短信码消费两次。
+        session.busy = True
+        try:
+            if not session.credential:
+                try:
+                    session.credential = await kuro_api.login_with_sms(
+                        phone=session.phone,
+                        code=value,
+                        device=session.device,
+                        distinct=session.distinct,
+                        proxy=proxy,
+                    )
+                except kuro_api.SmsLoginRejected:
+                    # 只把「上游明确拒绝」算进尝试次数：断网、请求超时不该
+                    # 消耗用户本就有限的五次机会。
+                    session.attempts += 1
+                    raise
 
-        field_name = _kuro_field(_community())
-        # 写盘失败时保留短时正式凭据：重试保存不会再消费一次短信码。
-        await _persist(session.account_uid, field_name, session.credential)
-        account_uid = session.account_uid
-        self.cancel(session_id)
-        return {
-            "uid": account_uid,
-            "field": field_name,
-            "message": "库街区凭据已保存",
-        }
+            field_name = _kuro_field(_community())
+            # 写盘失败时保留短时正式凭据：重试保存不会再消费一次短信码。
+            await _persist(session.account_uid, field_name, session.credential)
+            saved_uid = session.account_uid
+            self.cancel(session_id)
+            return {
+                "uid": saved_uid,
+                "field": field_name,
+                "message": "库街区凭据已保存",
+            }
+        finally:
+            session.busy = False
