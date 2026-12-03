@@ -27,11 +27,28 @@ from pathlib import Path
 
 import pytest
 
+# Windows 安装包默认不把 node 加进 PATH；只靠 shutil.which 会让这条回归在
+# 本机静默跳过，等于没测。两个位置都找一遍，实在没有才 skip。
+_NODE_CANDIDATES = (
+    r"C:\Program Files\nodejs\node.exe",
+    r"C:\Program Files (x86)\nodejs\node.exe",
+)
+
+
+def _node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    for candidate in _NODE_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
 
 def test_panel_sms_race() -> None:
     """A 取消后 B 用同一手机号发码时，A 的迟到响应不能覆盖 B 的会话。"""
 
-    node = shutil.which("node")
+    node = _node()
     if node is None:
         pytest.skip("需要 Node.js 才能执行面板竞态回归")
 
@@ -41,6 +58,10 @@ def test_panel_sms_race() -> None:
         cwd=root,
         capture_output=True,
         text=True,
+        # 子进程输出按 UTF-8 解：默认走控制台代码页（简中是 GBK），读线程
+        # 遇到中文断言信息会直接抛 UnicodeDecodeError，测试却仍是绿的。
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

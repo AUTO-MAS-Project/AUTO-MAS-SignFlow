@@ -3,7 +3,7 @@
  * 所有网络请求都走 panel.request，避免插件自己记一套宿主地址。 */
 globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   const { vue } = globalThis.__AUTO_MAS_HOST__;
-  const { computed, defineComponent, h, onMounted, onUnmounted, ref } = vue;
+  const { computed, defineComponent, h, onMounted, onUnmounted, ref, watch } = vue;
   const QRCode = globalThis.__AUTO_MAS_HOST__.antd?.QRCode || null;
 
   const FALLBACK_FIELDS = [
@@ -36,9 +36,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
   function t(panel, key, fallback) {
     try {
       const value = panel.t(key);
-      return value && value !== key ? value : fallback || key;
+      if (value && value !== key) return value;
+      return fallback === undefined ? key : fallback;
     } catch (_) {
-      return fallback || key;
+      return fallback === undefined ? key : fallback;
     }
   }
 
@@ -58,6 +59,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const managedDraft = ref(null);
       const manageSaving = ref(false);
       const togglingUid = ref("");
+const togglingValue = ref(null);
       const revealedTokens = ref({});
       const lastResult = ref(null);
       const loading = ref(false);
@@ -140,7 +142,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const finishedAt = lastResult.value?.finishedAt;
         if (!finishedAt) return "—";
         try {
-          return new Date(finishedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+          return new Date(finishedAt).toLocaleTimeString(localeOf(), { hour: "2-digit", minute: "2-digit" });
         } catch (_) {
           return "—";
         }
@@ -161,6 +163,387 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       function notify(message, bad) {
         if (bad) props.panel.notify("error", message);
         else props.panel.notify("success", message);
+      }
+
+      const PHONE_PATTERN = /^1[3-9]\d{9}$/;
+
+      function isPhone(value) {
+        return PHONE_PATTERN.test(String(value || "").trim());
+      }
+
+      function localeOf() {
+        try {
+          return props.panel.locale.value || undefined;
+        } catch (_) {
+          return undefined;
+        }
+      }
+
+      function gameLabel(key) {
+        return t(props.panel, `panel.game.${key}`, GAME_LABELS[key] || key);
+      }
+
+      /* ---------- 插件配置：完全由宿主的 ComponentHint 驱动 ---------- */
+
+      const cfgValues = ref({});
+      const cfgBase = ref({});
+      const cfgDirty = ref({});
+      const cfgSaving = ref(false);
+
+      function cfgGroupLabel(group) {
+        return t(props.panel, `${group}.label`, group);
+      }
+
+      function cfgLabel(group, field) {
+        return t(props.panel, `${group}.${field}.label`, field);
+      }
+
+      function cfgDescription(group, field, hint) {
+        if (hint && hint.description) return hint.description;
+        return t(props.panel, `${group}.${field}.description`, "");
+      }
+
+      function cfgError(group, field) {
+        const errors = props.panel.fieldErrors && props.panel.fieldErrors.value;
+        return (errors && errors[`${group}.${field}`]) || "";
+      }
+
+      function sameConfigValue(left, right) {
+        const normalize = value => (value === null || value === undefined ? "" : value);
+        return normalize(left) === normalize(right);
+      }
+
+      function hostConfigSnapshot() {
+        const groups = props.panel.groups && props.panel.groups.value ? props.panel.groups.value : [];
+        const values = props.panel.values && props.panel.values.value ? props.panel.values.value : {};
+        const next = {};
+        for (const group of groups) {
+          const name = group && group.name ? group.name : "";
+          if (!name) continue;
+          const source = values[name] && typeof values[name] === "object" ? values[name] : {};
+          const bucket = {};
+          for (const hint of group.hints || []) {
+            if (!hint || !hint.field) continue;
+            bucket[hint.field] = source[hint.field];
+          }
+          next[name] = bucket;
+        }
+        return next;
+      }
+
+      function refreshConfig() {
+        // 宿主每次重载配置或切换语言都会推进 configRevision：重设基线，
+        // 但已经改动、且仍与宿主不同的草稿要留着，不能被静默吞掉。
+        const host = hostConfigSnapshot();
+        const merged = {};
+        for (const [name, bucket] of Object.entries(host)) merged[name] = { ...bucket };
+        const kept = {};
+        for (const [key, entry] of Object.entries(cfgDirty.value)) {
+          const bucket = merged[entry.group];
+          if (!bucket || !(entry.field in bucket)) continue;
+          if (sameConfigValue(bucket[entry.field], entry.value)) continue;
+          bucket[entry.field] = entry.value;
+          kept[key] = entry;
+        }
+        cfgBase.value = host;
+        cfgValues.value = merged;
+        cfgDirty.value = kept;
+      }
+
+      function cfgValue(group, field) {
+        const bucket = cfgValues.value[group];
+        return bucket ? bucket[field] : undefined;
+      }
+
+      function setConfigField(group, field, value) {
+        cfgValues.value = {
+          ...cfgValues.value,
+          [group]: { ...(cfgValues.value[group] || {}), [field]: value },
+        };
+        const base = cfgBase.value[group] ? cfgBase.value[group][field] : undefined;
+        const dirty = { ...cfgDirty.value };
+        const key = `${group}.${field}`;
+        // 改回原值不算改动，避免保存按钮永久亮着、也避免无意义提交。
+        if (sameConfigValue(base, value)) delete dirty[key];
+        else dirty[key] = { group, field, value };
+        cfgDirty.value = dirty;
+      }
+
+      const cfgDirtyCount = computed(() => Object.keys(cfgDirty.value).length);
+
+      function resetConfig() {
+        refreshConfig();
+        cfgDirty.value = {};
+      }
+
+      async function saveConfig() {
+        const changes = Object.values(cfgDirty.value).map(entry => ({
+          group: entry.group,
+          field: entry.field,
+          value: entry.value,
+        }));
+        if (!changes.length) return;
+        cfgSaving.value = true;
+        try {
+          const result = await props.panel.saveConfig(changes);
+          if (result && result.ok === false) {
+            const code = result.code || "unknown";
+            notify(
+              `${t(props.panel, "panel.config.saveFailed", "设置保存失败")}：${t(props.panel, `panel.config.code.${code}`, code)}`,
+              true,
+            );
+            return;
+          }
+          // 宿主回读完成前先用本次提交值当基线，界面不会先闪回旧值。
+          const next = {};
+          for (const [name, bucket] of Object.entries(cfgValues.value)) next[name] = { ...bucket };
+          cfgBase.value = next;
+          cfgDirty.value = {};
+          notify(t(props.panel, "panel.config.saved", "设置已保存"));
+        } catch (error) {
+          notify(messageOf(error), true);
+        } finally {
+          cfgSaving.value = false;
+        }
+      }
+
+      function optionLabel(group, field, option) {
+        if (option && option.label) return option.label;
+        const value = option ? option.value : "";
+        return t(props.panel, `${group}.${field}.option.${value}`, String(value));
+      }
+
+      function cfgSwitchControl(group, hint, disabled) {
+        const value = Boolean(cfgValue(group, hint.field));
+        return h("label", { class: "sf-switch" }, [
+          h("input", {
+            type: "checkbox",
+            checked: value,
+            disabled,
+            onChange: event => setConfigField(group, hint.field, event.target.checked),
+          }),
+          h("span", { class: "sf-switch-track" }),
+          h("span", { class: "sf-switch-label" }, value
+            ? t(props.panel, "panel.config.on", "开")
+            : t(props.panel, "panel.config.off", "关")),
+        ]);
+      }
+
+      function cfgTextControl(group, hint, disabled, type) {
+        const field = hint.field;
+        return h("input", {
+          class: "sf-input",
+          type: type || "text",
+          value: cfgValue(group, field) ?? "",
+          placeholder: hint.format || undefined,
+          disabled,
+          onInput: event => setConfigField(group, field, event.target.value),
+        });
+      }
+
+      function cfgNumberControl(group, hint, disabled) {
+        const field = hint.field;
+        const current = cfgValue(group, field);
+        return h("input", {
+          class: "sf-input",
+          type: "number",
+          value: current === null || current === undefined ? "" : String(current),
+          min: hint.min === null || hint.min === undefined ? undefined : String(hint.min),
+          max: hint.max === null || hint.max === undefined ? undefined : String(hint.max),
+          step: hint.step === null || hint.step === undefined ? "any" : String(hint.step),
+          disabled,
+          onInput: event => {
+            const text = String(event.target.value || "").trim();
+            if (!text) return setConfigField(group, field, null);
+            const value = Number(text);
+            setConfigField(group, field, Number.isFinite(value) ? value : null);
+          },
+          onBlur: () => {
+            // 失焦时按 min/max 夹一次，免得把越界值提交给宿主校验。
+            const current2 = cfgValue(group, field);
+            if (typeof current2 !== "number") return;
+            let next = current2;
+            if (typeof hint.min === "number" && next < hint.min) next = hint.min;
+            if (typeof hint.max === "number" && next > hint.max) next = hint.max;
+            if (next !== current2) setConfigField(group, field, next);
+          },
+        });
+      }
+
+      function cfgSelectControl(group, hint, disabled) {
+        const field = hint.field;
+        const current = cfgValue(group, field);
+        const options = Array.isArray(hint.options) ? hint.options : [];
+        return h("select", {
+          class: "sf-input sf-select",
+          disabled,
+          onChange: event => {
+            const picked = options.find(option => String(option.value) === event.target.value);
+            setConfigField(group, field, picked ? picked.value : event.target.value);
+          },
+        }, [
+          current === null || current === undefined
+            ? h("option", { value: "", disabled: true, selected: true }, t(props.panel, "panel.config.selectPlaceholder", "请选择"))
+            : null,
+          ...options.map(option => h("option", {
+            value: String(option.value),
+            selected: String(option.value) === String(current),
+          }, optionLabel(group, field, option))),
+        ]);
+      }
+
+      function cfgSegmentedControl(group, hint, disabled) {
+        const field = hint.field;
+        const current = cfgValue(group, field);
+        const options = Array.isArray(hint.options) ? hint.options : [];
+        return h("div", { class: "sf-tags" }, options.map(option => h("button", {
+          class: ["sf-tag", String(option.value) === String(current) ? "sf-primary" : ""],
+          type: "button",
+          key: String(option.value),
+          disabled,
+          onClick: () => setConfigField(group, field, option.value),
+        }, optionLabel(group, field, option))));
+      }
+
+      function cfgPathControl(group, hint, disabled) {
+        const field = hint.field;
+        const pick = async () => {
+          if (disabled) return;
+          try {
+            const picked = await props.panel.pickPath({
+              mode: hint.path_kind === "directory" ? "folder" : "file",
+              defaultPath: cfgValue(group, field) || "",
+            });
+            if (picked) setConfigField(group, field, picked);
+          } catch (error) {
+            notify(messageOf(error), true);
+          }
+        };
+        return h("div", { class: "sf-row" }, [
+          h("input", {
+            class: "sf-input sf-grow",
+            type: "text",
+            value: cfgValue(group, field) ?? "",
+            readOnly: true,
+            disabled,
+          }),
+          h("button", {
+            class: "sf-btn sf-btn-ghost",
+            type: "button",
+            disabled,
+            onClick: pick,
+          }, t(props.panel, "panel.config.pickPath", "选择")),
+        ]);
+      }
+
+      function cfgButtonControl(group, hint, disabled) {
+        const busy = hint.state === "busy";
+        return h("button", {
+          class: "sf-btn",
+          type: "button",
+          disabled: disabled || busy,
+          onClick: async () => {
+            try {
+              const status = await props.panel.runAction(group, hint.field);
+              if (status === "error") {
+                notify(`${cfgLabel(group, hint.field)} ${t(props.panel, "panel.config.actionFailed", "执行失败")}`, true);
+              }
+            } catch (error) {
+              notify(messageOf(error), true);
+            }
+          },
+        }, busy ? t(props.panel, "panel.common.loading", "加载中…") : cfgLabel(group, hint.field));
+      }
+
+      function configControl(group, hint, disabled) {
+        if (hint.masked) {
+          // 掩码字段宿主不允许经 saveConfig 写回，这里只提示，不假装可改。
+          return h("input", {
+            class: "sf-input",
+            type: "password",
+            value: "",
+            disabled: true,
+            placeholder: t(props.panel, "panel.config.masked", "已设置；如需更换请到账号管理里更新凭据"),
+          });
+        }
+        const component = hint.component || "input";
+        const widget = hint.widget || "";
+        if (component === "switch") return cfgSwitchControl(group, hint, disabled);
+        if (component === "button" || component === "dropdown-button") return cfgButtonControl(group, hint, disabled);
+        if (component === "path") return cfgPathControl(group, hint, disabled);
+        if (component === "number") return cfgNumberControl(group, hint, disabled);
+        if (component === "select" || component === "ref-select") return cfgSelectControl(group, hint, disabled);
+        if (component === "segmented" || widget === "segmented") return cfgSegmentedControl(group, hint, disabled);
+        if (component === "time" || hint.format === "time") return cfgTextControl(group, hint, disabled, "time");
+        if (component === "date") return cfgTextControl(group, hint, disabled, "date");
+        if (component === "datetime" || hint.format === "datetime") return cfgTextControl(group, hint, disabled, "datetime-local");
+        if (hint.secret) return cfgTextControl(group, hint, disabled, "password");
+        if (component === "textarea" || widget === "textarea") {
+          return h("textarea", {
+            class: "sf-input",
+            value: cfgValue(group, hint.field) ?? "",
+            disabled,
+            rows: 3,
+            onInput: event => setConfigField(group, hint.field, event.target.value),
+          });
+        }
+        return cfgTextControl(group, hint, disabled);
+      }
+
+      function renderConfigField(group, hint, disabled) {
+        const errors = cfgError(group, hint.field);
+        const description = cfgDescription(group, hint.field, hint);
+        return h("div", { class: "sf-field sf-config-field", key: hint.field }, [
+          h("div", { class: "sf-field-head" }, [
+            h("span", { class: "sf-field-label" }, cfgLabel(group, hint.field)),
+            description ? h("span", { class: "sf-small sf-muted" }, description) : null,
+          ]),
+          configControl(group, hint, disabled || hint.editable === false),
+          errors ? h("span", { class: "sf-warn sf-small" }, errors) : null,
+        ]);
+      }
+
+      function renderConfigCard() {
+        const groups = props.panel.groups && props.panel.groups.value ? props.panel.groups.value : [];
+        const disabled = !editable.value;
+        const body = [];
+        for (const group of groups) {
+          const hints = (group.hints || []).filter(hint => hint && hint.field);
+          if (!hints.length) continue;
+          body.push(h("div", { class: "sf-config-group", key: group.name }, [
+            h("div", { class: "sf-row sf-config-head" }, [
+              h("strong", {}, cfgGroupLabel(group.name)),
+            ]),
+            ...hints.map(hint => renderConfigField(group.name, hint, disabled)),
+          ]));
+        }
+        if (!body.length) return null;
+        return h("section", { class: "sf-card sf-config-card" }, [
+          h("div", { class: "sf-section-head" }, [
+            h("div", {}, [
+              h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.config.eyebrow", "PLUGIN CONFIG")),
+              h("h3", { class: "sf-card-title" }, t(props.panel, "panel.config.title", "签到设置")),
+            ]),
+            h("div", { class: "sf-row sf-config-actions" }, [
+              cfgDirtyCount.value
+                ? h("span", { class: "sf-pill" }, t(props.panel, "panel.config.dirty", "{count} 项未保存").replace("{count}", String(cfgDirtyCount.value)))
+                : null,
+              h("button", {
+                class: "sf-btn sf-btn-ghost",
+                type: "button",
+                disabled: !cfgDirtyCount.value || cfgSaving.value,
+                onClick: resetConfig,
+              }, t(props.panel, "panel.config.reset", "还原")),
+              h("button", {
+                class: "sf-btn",
+                type: "button",
+                disabled: disabled || !cfgDirtyCount.value || cfgSaving.value,
+                onClick: saveConfig,
+              }, cfgSaving.value ? t(props.panel, "panel.common.saving", "保存中…") : t(props.panel, "panel.common.save", "保存")),
+            ]),
+          ]),
+          ...body,
+        ]);
       }
 
       function labelFor(field) {
@@ -240,6 +623,37 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
       }
 
+      const managedDirty = computed(() => {
+        const account = managedAccount.value;
+        const draft = managedDraft.value;
+        if (!account || !draft) return false;
+        if (String(draft.name || "").trim() !== String(account.name || "").trim()) return true;
+        if (Boolean(draft.enabled) !== Boolean(account.enabled)) return true;
+        if (String(draft.deviceId || "").trim() || String(draft.deviceFp || "").trim()) return true;
+        return Object.keys(draft.tokens || {}).some(field => String(draft.tokens[field] || "").trim() !== "");
+      });
+
+      async function requestCloseManage() {
+        if (manageSaving.value) return;
+        if (!managedDirty.value) {
+          closeManage(true);
+          return;
+        }
+        let answer = null;
+        try {
+          answer = await props.panel.confirm({
+            title: t(props.panel, "panel.accounts.discardTitle", "放弃未保存的改动？"),
+            message: t(props.panel, "panel.accounts.discardConfirm", "关闭后本次填写的内容不会保存。"),
+            confirmText: t(props.panel, "panel.common.discard", "放弃修改"),
+            danger: true,
+          });
+        } catch (error) {
+          notify(messageOf(error), true);
+          return;
+        }
+        if (answer && answer.confirmed) closeManage(true);
+      }
+
       function openManage(account) {
         if (!editable.value) return;
         managedUid.value = account.uid;
@@ -306,6 +720,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       async function toggleAccount(account, enabled) {
         if (!editable.value || togglingUid.value) return;
         togglingUid.value = account.uid;
+        togglingValue.value = Boolean(enabled);
         try {
           await api("PATCH", `/accounts/${encodeURIComponent(account.uid)}`, { enabled });
           await loadAccounts();
@@ -314,6 +729,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadAccounts();
         } finally {
           togglingUid.value = "";
+          togglingValue.value = null;
         }
       }
 
@@ -572,7 +988,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!account || smsSending.value) return;
         const accountUid = account.uid;
         const phone = smsPhone.value.trim();
-        if (!/^1[3-9]\d{9}$/.test(phone)) {
+        if (!isPhone(phone)) {
           loginError.value = t(props.panel, "panel.accounts.phoneInvalid", "手机号格式不对");
           return;
         }
@@ -665,13 +1081,19 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       async function removeAccount(account) {
-        const answer = await props.panel.confirm({
-          title: t(props.panel, "panel.accounts.deleteTitle", "删除账号"),
-          message: t(props.panel, "panel.accounts.deleteConfirm", "删除后该账号的凭据也一并消失，确定吗？"),
-          confirmText: t(props.panel, "panel.common.delete", "删除"),
-          danger: true,
-        });
-        if (!answer?.confirmed) return;
+        let answer = null;
+        try {
+          answer = await props.panel.confirm({
+            title: t(props.panel, "panel.accounts.deleteTitle", "删除账号"),
+            message: t(props.panel, "panel.accounts.deleteConfirm", "删除后该账号的凭据也一并消失，确定吗？"),
+            confirmText: t(props.panel, "panel.common.delete", "删除"),
+            danger: true,
+          });
+        } catch (error) {
+          notify(messageOf(error), true);
+          return;
+        }
+        if (!answer || !answer.confirmed) return;
         manageSaving.value = true;
         try {
           await api("DELETE", `/accounts/${encodeURIComponent(account.uid)}`);
@@ -802,7 +1224,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       async function sendLoginCode() {
         if (!tokenAccount.value) return notify(t(props.panel, "panel.token.selectAccount", "先选择账号"), true);
-        if (!/^1\d{10}$/.test(phone.value.trim())) {
+        if (!isPhone(phone.value)) {
           return notify(t(props.panel, "panel.token.phoneInvalid", "手机号格式不对"), true);
         }
         try {
@@ -829,6 +1251,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         try {
           await api("POST", "/token/login/submit", {
             sessionId: loginSession.value,
+            accountUid: tokenAccount.value,
             code: loginCode.value.trim(),
           });
           loginSession.value = "";
@@ -870,7 +1293,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (!value) return "";
         const date = new Date(value);
         if (Number.isNaN(date.getTime())) return String(value);
-        return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+        return date.toLocaleString(localeOf(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
       }
 
       function renderResults() {
@@ -946,7 +1369,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("label", { class: "sf-switch" }, [
               h("input", {
                 type: "checkbox",
-                checked: Boolean(account.enabled),
+                checked: togglingUid.value === account.uid && togglingValue.value !== null
+                  ? togglingValue.value
+                  : Boolean(account.enabled),
                 disabled: !editable.value || togglingUid.value === account.uid,
                 onChange: event => toggleAccount(account, event.target.checked),
               }),
@@ -975,7 +1400,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         const countText = t(props.panel, "panel.accounts.configuredCount", "{count}/{total} 已配置")
           .replace("{count}", String(managedConfiguredCount.value))
           .replace("{total}", String(total));
-        return h("div", { class: "sf-drawer-mask", onClick: () => closeManage() }, [
+        return h("div", { class: "sf-drawer-mask", onClick: () => requestCloseManage() }, [
           h("aside", {
             class: "sf-drawer",
             role: "dialog",
@@ -985,7 +1410,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }, [
             h("header", { class: "sf-drawer-head" }, [
               h("div", {}, [
-                h("span", { class: "sf-eyebrow" }, "ACCOUNT"),
+                h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.account", "账号")),
                 h("h3", { class: "sf-drawer-title" }, t(props.panel, "panel.accounts.manage", "管理账号")),
                 h("p", { class: "sf-drawer-sub" }, account.name || t(props.panel, "panel.accounts.unnamed", "未命名账号")),
               ]),
@@ -993,7 +1418,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 class: "sf-drawer-close",
                 type: "button",
                 "aria-label": t(props.panel, "panel.common.cancel", "取消"),
-                onClick: () => closeManage(),
+                onClick: () => requestCloseManage(),
               }, "×"),
             ]),
             h("div", { class: "sf-drawer-body" }, [
@@ -1094,7 +1519,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                 onClick: () => removeAccount(account),
               }, t(props.panel, "panel.common.delete", "删除")),
               h("div", { class: "sf-drawer-foot-actions" }, [
-                h("button", { class: "sf-btn", type: "button", disabled: manageSaving.value, onClick: () => closeManage() }, t(props.panel, "panel.common.cancel", "取消")),
+                h("button", { class: "sf-btn", type: "button", disabled: manageSaving.value, onClick: () => requestCloseManage() }, t(props.panel, "panel.common.cancel", "取消")),
                 h("button", { class: "sf-btn sf-primary", type: "button", disabled: manageSaving.value, onClick: saveManagedAccount },
                   manageSaving.value ? t(props.panel, "panel.common.saving", "保存中…") : t(props.panel, "panel.common.save", "保存")),
               ]),
@@ -1186,7 +1611,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function renderSmsLogin() {
         const phone = smsPhone.value.trim();
-        const phoneValid = /^1[3-9]\d{9}$/.test(phone);
+        const phoneValid = isPhone(phone);
         const codeValid = /^\d{6}$/.test(smsCode.value.trim());
         const sessionReady = Boolean(
           smsSession.value
@@ -1272,7 +1697,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           }, [
             h("header", { class: "sf-login-head" }, [
               h("div", {}, [
-                h("span", { class: "sf-eyebrow" }, "TOKEN"),
+                h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.token", "凭据")),
                 h("h3", { class: "sf-login-title" }, title),
                 h("p", { class: "sf-login-sub" }, `${labelFor(login.field)} · ${t(props.panel, "panel.accounts.loginSub", "获取并写回当前账号")}`),
               ]),
@@ -1294,23 +1719,16 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       function renderSettingsCard() {
-        return h("section", { class: "sf-card sf-settings-card" }, [
-          h("div", { class: "sf-section-head" }, [
-            h("div", {}, [
-              h("span", { class: "sf-eyebrow" }, "SIGN SCHEDULE"),
-              h("h3", { class: "sf-card-title" }, t(props.panel, "panel.config.title", "签到设置")),
-            ]),
-            h("span", { class: "sf-pill" }, t(props.panel, "panel.config.badge", "自动运行")),
-          ]),
-          h(globalThis.__AUTO_MAS_HOST__.blocks.DeclarativeGroup, { panel: props.panel, groups: ["Sign"] }),
-        ]);
+        // 宿主只注入 vue/antd/ui 等运行时，没有把声明式表单暴露给插件，
+        // 因此这里按 panel.groups 的 ComponentHint 自己渲染配置项。
+        return renderConfigCard();
       }
 
       function renderOverviewCard() {
         return h("section", { class: "sf-card sf-overview-card" }, [
           h("div", { class: "sf-section-head" }, [
             h("div", {}, [
-              h("span", { class: "sf-eyebrow" }, "AT A GLANCE"),
+              h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.overview", "运行概览")),
               h("h3", { class: "sf-card-title" }, t(props.panel, "panel.overview.title", "运行概览")),
             ]),
           ]),
@@ -1343,7 +1761,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h("section", { class: "sf-card sf-accounts-card" }, [
             h("div", { class: "sf-section-head sf-accounts-head" }, [
               h("div", {}, [
-                h("span", { class: "sf-eyebrow" }, "COMMUNITY ACCOUNTS"),
+                h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.accounts", "社区账号")),
                 h("h3", { class: "sf-card-title" }, t(props.panel, "panel.accounts.title", "社区账号")),
                 h("p", { class: "sf-section-desc" }, t(props.panel, "panel.accounts.desc", "每个账号独立保存社区凭据与签到状态。")),
               ]),
@@ -1363,7 +1781,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h("section", { class: "sf-card sf-sign-card" }, [
             h("div", { class: "sf-section-head" }, [
               h("div", {}, [
-                h("span", { class: "sf-eyebrow" }, "SIGN RUN"),
+                h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.sign", "签到")),
                 h("h3", { class: "sf-card-title" }, t(props.panel, "panel.sign.title", "立即签到")),
               ]),
               h("div", { class: "sf-sign-actions" }, [
@@ -1416,7 +1834,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h("div", { class: "sf-row sf-wrap" }, [
             h("div", { class: "sf-card-title" }, t(props.panel, "panel.gacha.title", "抽卡记录")),
             h("select", { class: "sf-input sf-select", value: gachaGame.value, onChange: event => { gachaGame.value = event.target.value; } },
-              gachaGames.value.map(game => h("option", { value: game, key: game }, GAME_LABELS[game] || game))),
+              gachaGames.value.map(game => h("option", { value: game, key: game }, gameLabel(game)))),
             h("input", { class: "sf-input", value: gachaUid.value, placeholder: t(props.panel, "panel.gacha.playerUid", "游戏 UID"), onInput: event => { gachaUid.value = event.target.value; } }),
             h("input", { class: "sf-input", value: gachaPool.value, placeholder: t(props.panel, "panel.gacha.pool", "卡池（可留空）"), onInput: event => { gachaPool.value = event.target.value; } }),
             h("button", { class: "sf-btn", disabled: gachaLoading.value, onClick: queryGacha }, t(props.panel, "panel.gacha.query", "查询")),
@@ -1435,7 +1853,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               .replace("{players}", String((gachaData.value.players || []).length))
               .replace("{pools}", String((gachaData.value.pools || []).length))),
             h("div", { class: "sf-tags" }, (gachaData.value.pools || []).map((pool, index) =>
-              h("span", { class: "sf-tag", key: index }, `${pool.name || pool.pool || ""} · ${pool.total ?? 0} 条 · 距上次六星 ${pool.pity ?? "-"}`))),
+              h("span", { class: "sf-tag", key: index }, t(props.panel, "panel.gacha.poolTag", "{name} · {total} 条 · 距上次六星 {pity}")
+              .replace("{name}", pool.name || pool.pool || "")
+              .replace("{total}", String(pool.total ?? 0))
+              .replace("{pity}", String(pool.pity ?? "-"))))),
             h("div", { class: "sf-table-wrap" }, [
               h("table", { class: "sf-table" }, [
                 h("thead", {}, [h("tr", {}, ["time", "poolName", "rarity", "name"].map(key => h("th", { key }, t(props.panel, `panel.gacha.${key}`, key))))]),
@@ -1458,12 +1879,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return h("div", { class: "sf-stack" }, [
           h("div", { class: "sf-row sf-wrap" }, [
             h("div", { class: "sf-card-title" }, t(props.panel, "panel.token.title", "凭据维护")),
-            h("button", { class: "sf-btn", disabled: tokenLoading.value, onClick: loadTokenStatus }, t(props.panel, "panel.token.status", "盘点状态")),
+            h("button", { class: "sf-btn", disabled: !editable.value || tokenLoading.value, onClick: loadTokenStatus }, t(props.panel, "panel.token.status", "盘点状态")),
             h("select", { class: "sf-input sf-select", value: tokenAccount.value, onChange: event => { tokenAccount.value = event.target.value; } }, [
               h("option", { value: "" }, t(props.panel, "panel.token.selectAccount", "选择账号")),
               ...accounts.value.map(account => h("option", { value: account.uid, key: account.uid }, account.name)),
             ]),
-            h("button", { class: "sf-btn", onClick: refreshToken }, t(props.panel, "panel.token.refresh", "刷新凭据")),
+            h("button", { class: "sf-btn", disabled: !editable.value, onClick: refreshToken }, t(props.panel, "panel.token.refresh", "刷新凭据")),
           ]),
           tokenError.value ? h("div", { class: "sf-alert" }, tokenError.value) : null,
           tokenRows.value.length ? h("div", { class: "sf-table-wrap" }, [
@@ -1483,9 +1904,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("div", { class: "sf-card-title" }, t(props.panel, "panel.token.loginTitle", "库街区短信登录")),
             h("div", { class: "sf-row sf-wrap" }, [
               h("input", { class: "sf-input", value: phone.value, placeholder: t(props.panel, "panel.token.phone", "手机号"), onInput: event => { phone.value = event.target.value; } }),
-              h("button", { class: "sf-btn", onClick: sendLoginCode }, t(props.panel, "panel.token.sendCode", "发送验证码")),
+              h("button", { class: "sf-btn", disabled: !editable.value, onClick: sendLoginCode }, t(props.panel, "panel.token.sendCode", "发送验证码")),
               h("input", { class: "sf-input", value: loginCode.value, placeholder: t(props.panel, "panel.token.code", "短信验证码"), onInput: event => { loginCode.value = event.target.value; } }),
-              h("button", { class: "sf-btn", onClick: submitLoginCode }, t(props.panel, "panel.token.submit", "提交登录")),
+              h("button", { class: "sf-btn", disabled: !editable.value, onClick: submitLoginCode }, t(props.panel, "panel.token.submit", "提交登录")),
             ]),
             loginHint.value ? h("div", { class: "sf-muted" }, loginHint.value) : null,
           ]),
@@ -1503,7 +1924,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               ...["notes", "gacha", "token"].map(name => h("span", {
                 class: ["sf-tag", feature(name) === "ready" ? "sf-ok" : "sf-bad"],
                 key: name,
-              }, `${name}: ${feature(name)}`)),
+              }, `${t(props.panel, `panel.feature.${name}`, name)}: ${feature(name) === "ready" ? t(props.panel, "panel.common.ready", "已就绪") : t(props.panel, "panel.common.off", "未启用")}`)),
             ]),
           ]),
           h("div", { class: "sf-card" }, [
@@ -1533,6 +1954,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       }
 
       onMounted(async () => {
+        refreshConfig();
         await loadCore();
         if (feature("gacha") === "ready") await loadGachaGames();
         if (feature("token") === "ready") await loadTokenStatus();
@@ -1543,6 +1965,11 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         resetCredentialLogin();
       });
 
+      // 宿主每次重载配置（保存回读、切换激活、切语言）都会推进 revision。
+      // 这里只重设基线，绝不静默丢掉用户还没保存的改稿。
+      watch(() => props.panel.configRevision.value, refreshConfig);
+      watch(() => props.panel.values.value, refreshConfig);
+
       return () => {
         const tabs = [
           ["accounts", "panel.tabs.accounts", "账号与设置"],
@@ -1550,12 +1977,14 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           ["gacha", "panel.tabs.gacha", "抽卡"],
           ["token", "panel.tabs.token", "Token"],
         ];
-        return h("div", { class: "signflow-panel" }, [
+        // 宿主的插件页面没有额外包裹元素，面板样式靠这层根节点定作用域。
+        return h("div", { class: "mas-plugin-root", "data-plugin-id": "signflow" }, [
+          h("div", { class: "signflow-panel" }, [
           h("header", { class: "sf-hero" }, [
             h("div", { class: "sf-hero-main" }, [
               h("div", { class: "sf-logo" }, [h("span", {}, "S")]),
               h("div", { class: "sf-hero-copy" }, [
-                h("span", { class: "sf-eyebrow" }, "SIGNFLOW · COMMUNITY"),
+                h("span", { class: "sf-eyebrow" }, t(props.panel, "panel.eyebrow.footer", "SIGNFLOW · 游戏社区")),
                 h("h2", { class: "sf-title" }, t(props.panel, "panel.title", "SignFlow 游戏社区")),
                 h("p", { class: "sf-subtitle" }, t(props.panel, "panel.subtitle", "账号、签到、便笺、抽卡与凭据维护统一在这里完成。")),
               ]),
@@ -1575,6 +2004,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h("main", { class: "sf-content" }, renderContent()),
           managedAccount.value ? renderManageDrawer() : null,
           manageLogin.value ? renderCredentialLogin() : null,
+          ]),
         ]);
       };
     },

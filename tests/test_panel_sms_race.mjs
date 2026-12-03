@@ -62,6 +62,7 @@ function createHarness() {
       onMounted: () => {},
       onUnmounted: callback => { unmounted = callback; },
       ref: value => ({ value }),
+      watch: () => {},
     },
   };
   vm.runInThisContext(instrumentedPanelSource, { filename: "panel.js" });

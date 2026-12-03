@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import inspect
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,6 +44,44 @@ def test_panel_css_stays_inside_host_plugin_root() -> None:
         "",
     )
     assert ".signflow-panel" not in unprefixed
+
+
+def _node() -> str | None:
+    found = shutil.which("node")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files\nodejs\node.exe",
+        r"C:\Program Files (x86)\nodejs\node.exe",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def test_panel_script_is_valid_javascript() -> None:
+    """面板是经典脚本，语法错误会让宿主整体回退到内置表单。"""
+
+    node = _node()
+    if node is None:
+        pytest.skip("本机没有 Node，跳过语法检查")
+    script = _package_dir() / "ui" / "panel.js"
+    result = subprocess.run(
+        [node, "--check", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_panel_script_paints_the_style_root() -> None:
+    """宿主不包裹插件组件，样式根必须由面板自己渲染出来。"""
+
+    script = (_package_dir() / "ui" / "panel.js").read_text(encoding="utf-8")
+    assert "mas-plugin-root" in script
+    assert '"data-plugin-id": "signflow"' in script
 
 
 def test_manifest_loads_without_diagnostics() -> None:
