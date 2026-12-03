@@ -59,6 +59,13 @@
   }
   .toast.show { display: block; }
   .empty { color: var(--muted); padding: 18px 4px; }
+  .notice {
+    display: block; margin-bottom: 12px; padding: 8px 12px; border-radius: 6px;
+    font-size: 13px; color: var(--warn); background: var(--soft);
+    border: 1px solid var(--warn);
+  }
+  .notice[hidden] { display: none; }
+  body.readonly input:disabled, body.readonly input[readonly] { opacity: .6; cursor: not-allowed; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
   .token-grid { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; align-items: center; margin-top: 8px; }
   .token-grid label { color: var(--muted); font-size: 12px; }

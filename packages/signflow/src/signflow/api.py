@@ -61,10 +61,6 @@ def require_host_ui(request: Request) -> None:
     if client is None or client.host not in _LOCAL_HOSTS:
         raise HTTPException(status_code=403, detail="此接口只允许本机调用")
 
-    origin = request.headers.get("origin", "")
-    if origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="请求来源不受信任")
-
     provider = request.headers.get("x-plugin-ui-provider", "")
     activation = request.headers.get("x-plugin-ui-activation", "")
     page = request.headers.get("x-plugin-ui-page", "")
@@ -72,6 +68,20 @@ def require_host_ui(request: Request) -> None:
         raise HTTPException(status_code=403, detail="面板身份与插件不符")
     if not provider and (activation or page):
         raise HTTPException(status_code=403, detail="缺少面板身份")
+
+    # 三种来源分开看：
+    # - 不带 Origin：宿主页面同源请求、本机脚本、curl 之类，按本机处理。
+    # - Origin 是本机主机：宿主前端（含 Vite 代理）发来的，放行。
+    # - Origin 是字符串 "null"：打包版客户端用 file:// 载入界面，浏览器给跨源
+    #   请求填的就是这个值；但沙箱 iframe 里的页面同样是 "null"，光看它分不出
+    #   是谁。所以要求这种请求带齐面板身份三头——三头是自定义头，跨站页面要
+    #   发就得先过预检，而宿主没有开 CORS，发不出来。
+    origin = request.headers.get("origin", "")
+    if origin == "null":
+        if not (provider and activation and page):
+            raise HTTPException(status_code=403, detail="请求来源不受信任")
+    elif origin and urlsplit(origin).hostname not in _LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="请求来源不受信任")
 
 
 # 读写接口都挂来源校验：只读接口虽然不改数据，但会带出便笺、抽卡记录和
@@ -932,6 +942,29 @@ class AccountOut(BaseModel):
     configured: list[str] = Field(default_factory=list)
 
 
+class AccountResultOut(OutBase):
+    """单个账号的写入结果。
+
+    字段与 `AccountOut` 对齐，客户端可以照旧直接读 `uid`；出错时只有
+    `code` 与 `message`，账号字段留空。单独建这个模型是因为
+    `AccountOut` 不带 `OutBase` 的三个状态字段——把错误塞进它会被
+    pydantic 静默丢弃，于是「凭据字段名不合法」「账号不存在」都变成
+    HTTP 200 的空账号，页面提示「已保存」。
+    """
+
+    uid: str = ""
+    name: str = ""
+    enabled: bool = False
+    lastSignedOn: str = ""
+    configured: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def ok(cls, account: AccountOut) -> "AccountResultOut":
+        """把账号视图转成成功结果。"""
+
+        return cls(**account.model_dump())
+
+
 class AccountsOut(OutBase):
     """账号列表。"""
 
@@ -1001,7 +1034,47 @@ def _account_out(account) -> AccountOut:
         name=account.name,
         enabled=account.enabled,
         lastSignedOn=account.last_signed_on,
-        configured=sorted(name for name, value in account.tokens.items() if value),
+        configured=sorted(
+            name for name, value in account.tokens.items() if str(value or "").strip()
+        ),
+    )
+
+
+def _empty_sign_message(force: bool = False) -> str:
+    """解释这一轮为什么一条结果都没有，给出下一步该做什么。
+
+    `force` 表示调用方已经勾了强制签到：这时再说「请勾选强制签到」只会让
+    用户更困惑，得换成「重跑过但没有结果」。
+    """
+
+    facade, reason = _community_facade()
+    if facade is None:
+        return f"签到没有执行：{reason}"
+    try:
+        accounts = list(facade.accounts())
+    except Exception:
+        logger.opt(exception=True).warning("统计社区账号失败")
+        return "签到没有执行：读取账号失败，请稍后重试"
+
+    if not accounts:
+        return "签到没有执行：还没有添加账号，请先新建账号并填写凭据"
+    enabled = [item for item in accounts if item.enabled]
+    if not enabled:
+        return f"签到没有执行：{len(accounts)} 个账号都没有启用"
+    configured = [item for item in enabled if _account_out(item).configured]
+    if not configured:
+        return (
+            f"签到没有执行：{len(enabled)} 个启用的账号都没有填凭据，"
+            "请先在插件设置页填写"
+        )
+    if force:
+        return (
+            f"签到没有执行：{len(configured)} 个账号强制重跑后仍然没有任何结果，"
+            "凭据可能已失效，请重新获取后再试"
+        )
+    return (
+        f"签到没有执行：{len(configured)} 个账号今日都已经跑过一遍，"
+        "要再跑请勾选「强制签到」"
     )
 
 
@@ -1023,37 +1096,33 @@ async def list_accounts() -> AccountsOut:
 @router.post(
     "/accounts",
     summary="新建社区账号",
-    response_model=AccountOut,
+    response_model=AccountResultOut,
     dependencies=_writable,
 )
-async def create_account(payload: AccountCreateIn = Body(...)) -> AccountOut:
-    """新建空账号，返回带 uid 的账号视图。"""
+async def create_account(payload: AccountCreateIn = Body(...)) -> AccountResultOut:
+    """新建空账号，返回带 uid 的账号视图；核心插件没启用时回 400。"""
 
     facade, reason = _community_facade()
     if facade is None:
-        return AccountOut(
-            code=400, status="error", message=reason, uid="", name="", enabled=False
-        )
+        return AccountResultOut(code=400, status="error", message=reason)
     account = facade.create_account(payload.name)
-    return _account_out(account)
+    return AccountResultOut.ok(_account_out(account))
 
 
 @router.patch(
     "/accounts/{account_uid}",
     summary="修改社区账号",
-    response_model=AccountOut,
+    response_model=AccountResultOut,
     dependencies=_writable,
 )
 async def update_account(
     account_uid: str, payload: AccountUpdateIn = Body(...)
-) -> AccountOut:
+) -> AccountResultOut:
     """改名、启停或改凭据；凭据字段名不合法时回 400。"""
 
     facade, reason = _community_facade()
     if facade is None:
-        return AccountOut(
-            code=400, status="error", message=reason, uid="", name="", enabled=False
-        )
+        return AccountResultOut(code=400, status="error", message=reason)
     try:
         account = facade.update_account(
             account_uid,
@@ -1064,15 +1133,10 @@ async def update_account(
             device_fp=payload.deviceFp,
         )
     except ValueError as error:
-        return AccountOut(
-            code=400,
-            status="error",
-            message=str(error),
-            uid=account_uid,
-            name="",
-            enabled=False,
+        return AccountResultOut(
+            code=400, status="error", message=str(error), uid=account_uid
         )
-    return _account_out(account)
+    return AccountResultOut.ok(_account_out(account))
 
 
 @router.delete(
@@ -1113,11 +1177,20 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
         logger.opt(exception=True).warning("社区签到失败")
         return SignRunOut(code=500, status="error", message="社区签到失败")
 
+    if not results:
+        return SignRunOut(message=_empty_sign_message(payload.force))
+
     signed = sum(1 for item in results if item.get("status") == "成功")
     skipped = sum(1 for item in results if item.get("status") == "已签到")
     failed = sum(1 for item in results if item.get("status") == "失败")
+    # 「跳过」「风控」这类状态既不算成功也不算失败，单列出来，免得用户看到
+    # 成功 + 已签到 + 失败 小于实际条数时以为漏了。
+    other = len(results) - signed - skipped - failed
+    summary = f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}"
+    if other:
+        summary += f"，其它 {other}"
     return SignRunOut(
-        message=f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}",
+        message=summary,
         results=list(results),
         signed=signed,
         skipped=skipped,

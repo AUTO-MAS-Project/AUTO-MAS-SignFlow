@@ -77,6 +77,38 @@ def test_loopback_origin_passes() -> None:
     require_host_ui(_request(headers={"Origin": "http://127.0.0.1:5173"}))
 
 
+def test_null_origin_without_panel_identity_is_rejected() -> None:
+    """沙箱 iframe 的 Origin 也是 "null"：光凭它不能放行。
+
+    任意网页都能用 `<iframe sandbox>` 把 Origin 变成 "null"，再以
+    `mode:'no-cors'` + `text/plain` 直接发 JSON（Starlette 的
+    `request.json()` 不看 Content-Type，不需要预检），于是跨站写就成立了。
+    """
+
+    with pytest.raises(HTTPException) as error:
+        require_host_ui(_request(headers={"Origin": "null"}))
+
+    assert error.value.status_code == 403
+
+
+def test_packaged_client_null_origin_passes_with_panel_identity() -> None:
+    """打包版客户端（file://）带齐面板身份时放行。
+
+    三头是自定义头，跨站页面要发就得先过预检，而宿主没有开 CORS，发不出来。
+    """
+
+    require_host_ui(
+        _request(
+            headers={
+                "Origin": "null",
+                "X-Plugin-Ui-Provider": "signflow",
+                "X-Plugin-Ui-Activation": "activation",
+                "X-Plugin-Ui-Page": "gamesign",
+            }
+        )
+    )
+
+
 def test_other_plugin_identity_is_rejected() -> None:
     """面板身份指向别的插件时拒绝，防止跨插件误用写端点。"""
 

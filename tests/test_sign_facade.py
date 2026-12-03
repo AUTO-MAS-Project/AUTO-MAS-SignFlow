@@ -244,8 +244,8 @@ def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> Non
     assert failure[0]["account_uid"] == "uid-1"
 
 
-def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
-    """自动签到每天只试一次：失败也要记当天，避免后续任务反复重试。"""
+def test_failed_auto_run_does_not_mark_signed(monkeypatch: Any) -> None:
+    """全是失败就别记当天：否则用户换好凭据，当天再也签不了到。"""
 
     community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
     _install(
@@ -265,6 +265,58 @@ def test_marks_signed_after_auto_run_even_if_failed(monkeypatch: Any) -> None:
                 ],
                 platforms=("森空岛",),
             )
+        },
+    )
+
+    asyncio.run(SignFacade(community).run())
+
+    assert community.marked == []
+
+
+def test_partial_success_still_marks_signed(monkeypatch: Any) -> None:
+    """一个平台签成了就算这轮有效，失败那个平台可以靠强制签到补。"""
+
+    community = _FakeCommunity(
+        [
+            _FakeAccount(
+                "uid-1",
+                tokens={"SklandToken": "t", "MiyousheToken": "m"},
+            )
+        ]
+    )
+    _install(
+        monkeypatch,
+        [
+            _FakeProvider("SklandToken", "森空岛"),
+            _FakeProvider("MiyousheToken", "米游社"),
+        ],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/森空岛",
+                        "account_uid": "uid-1",
+                        "game": "明日方舟",
+                        "platform": "森空岛",
+                        "status": "失败",
+                        "reason": "登录失效",
+                    }
+                ],
+                platforms=("森空岛",),
+            ),
+            "MiyousheToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/米游社",
+                        "account_uid": "uid-1",
+                        "game": "原神",
+                        "platform": "米游社",
+                        "status": "成功",
+                        "reward": "摩拉",
+                    }
+                ],
+                platforms=("米游社",),
+            ),
         },
     )
 

@@ -121,6 +121,29 @@ def all_enabled_platforms_signed(
     return True
 
 
+def any_enabled_platform_completed(
+    results: list[dict[str, object]],
+    *,
+    account_uid: str,
+    enabled_platforms: list[str],
+) -> bool:
+    """判断某账号本轮是否至少有一个平台签到完成。
+
+    与 `all_enabled_platforms_signed` 同一套判据：只要某个启用过的平台留下了
+    完成结果，这一轮就不算白跑。
+    """
+
+    for platform in enabled_platforms:
+        if any(
+            result.get("account_uid") == account_uid
+            and result.get("platform") == platform
+            and is_sign_completed(result)
+            for result in results
+        ):
+            return True
+    return False
+
+
 class SignFacade:
     """签到执行的对外门面；实例由插件在 `provides_services` 中暴露。"""
 
@@ -169,6 +192,9 @@ class SignFacade:
         """
 
         results: list[dict[str, object]] = []
+        skipped_disabled = 0
+        skipped_signed = 0
+        skipped_unconfigured = 0
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
         community = self._facade()
         providers = get_community_sign_providers()
@@ -178,10 +204,12 @@ class SignFacade:
             account_uid = str(account.uid)
 
             if not account.enabled:
+                skipped_disabled += 1
                 continue
 
             # 非强制模式：跳过今日已签到的账号。
             if not force and account.last_signed_on == today:
+                skipped_signed += 1
                 logger.debug(f"[{account_name}] 今日已签到，跳过")
                 continue
 
@@ -203,6 +231,8 @@ class SignFacade:
                 )
             ]
             if not configured:
+                skipped_unconfigured += 1
+                logger.info(f"[{account_name}] 没有配置任何凭据，跳过")
                 continue
 
             credential_update_lock = asyncio.Lock()
@@ -330,15 +360,21 @@ class SignFacade:
                     for platform in platforms
                 )
 
-            # 自动签到每天只尝试一次。失败也要记住当天的尝试，避免后续 MAS 任务反复请求；
-            # 手动签到使用 force=True，仍只在所有已配置平台完成后更新日期。
+            # 记日期的唯一意义是「今天不用再跑了」，所以只有真签成了才记。
+            # 全平台失败也记的话，用户换掉失效凭据之后当天就再也签不了到——
+            # 除非他知道要勾「强制签到」，而这正是「填了凭据却签不了到」的来源。
             all_platforms_signed = all_enabled_platforms_signed(
                 results,
                 account_uid=account_uid,
                 enabled_platforms=enabled_platforms,
             )
+            completed_any = any_enabled_platform_completed(
+                results,
+                account_uid=account_uid,
+                enabled_platforms=enabled_platforms,
+            )
             should_mark_signed = bool(enabled_platforms) and (
-                not force or all_platforms_signed
+                all_platforms_signed if force else completed_any
             )
             if should_mark_signed:
                 try:
@@ -347,8 +383,23 @@ class SignFacade:
                     await community.mark_signed(account_uid)
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")
+                if not all_platforms_signed:
+                    logger.warning(
+                        f"[{account_name}] 部分平台没签成功，今日已记为签到："
+                        "要重跑没成功的平台请勾选「强制签到」"
+                    )
+            elif enabled_platforms:
+                logger.warning(
+                    f"[{account_name}] 所有平台都没签成功，未记为今日已签，"
+                    "凭据修好后可以直接重试"
+                )
 
         if not results:
-            logger.info("没有配置任何社区平台")
+            logger.info(
+                "本轮没有任何签到结果："
+                f"未启用 {skipped_disabled} 个，"
+                f"今日已签 {skipped_signed} 个，"
+                f"没填凭据 {skipped_unconfigured} 个"
+            )
 
         return results
