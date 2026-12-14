@@ -51,7 +51,7 @@ class GameOption:
     name: str
 
 
-# 顺序与 `providers.PROVIDERS` 一致；同一个社区下的游戏按用户最常签到的顺序排列。
+# 平台顺序按面板分组展示排列；同一个社区下的游戏按用户最常签到的顺序排列。
 GAME_CATALOG: dict[str, tuple[GameOption, ...]] = {
     "skland": (
         GameOption("arknights", "明日方舟"),

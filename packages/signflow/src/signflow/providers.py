@@ -56,10 +56,15 @@ TAYGEDO_CLOUD_PLATFORM = "云异环"
 
 @dataclass
 class ProviderRun:
-    """一个平台提供商的单次执行结果。"""
+    """一个平台提供商的单次执行结果。
+
+    ``platforms`` 是本轮**实际尝试**的渠道：账号把某个渠道的游戏全关掉后，这里
+    不该再出现它，否则结果归集会为关闭的渠道补一条「没有可签到角色」的失败。
+    `None` 表示执行器没有判断能力，交给调用方按凭据推断（`resolve_platforms`）。
+    """
 
     results: list[dict[str, object]] = field(default_factory=list)
-    platforms: tuple[str, ...] = ()
+    platforms: tuple[str, ...] | None = None
     credential_updates: dict[str, str] = field(default_factory=dict)
 
 
@@ -118,7 +123,34 @@ def _skland_app_code(enabled_games: frozenset[str] | None) -> str:
     )
     if {"arknights", "endfield"}.issubset(selected):
         return "all"
-    return "endfield" if "endfield" in selected else "arknights"
+    if "endfield" in selected:
+        return "endfield"
+    if "arknights" in selected:
+        return "arknights"
+    raise ValueError("森空岛没有启用任何游戏")
+
+
+def _skipped_platform_result(
+    *,
+    account_name: str,
+    game: str,
+    platform: str,
+    reason: str,
+) -> dict[str, object]:
+    """游戏全部关闭时的占位结果。
+
+    关闭的渠道绝不能补成「未获取到可签到角色」：用户主动关掉的东西不该出现在
+    失败里，否则每天都会收到一条假失败。
+    """
+
+    return {
+        "account": f"{account_name}/{game}",
+        "game": game,
+        "platform": platform,
+        "status": "跳过",
+        "reward": "",
+        "reason": reason,
+    }
 
 
 async def _run_skland_provider(
@@ -137,7 +169,17 @@ async def _run_skland_provider(
         else frozenset(game.id for game in GAME_CATALOG["skland"])
     )
     if not selected:
-        return ProviderRun(platforms=("森空岛",))
+        return ProviderRun(
+            results=[
+                _skipped_platform_result(
+                    account_name=account_name,
+                    game="森空岛",
+                    platform="森空岛",
+                    reason="已关闭全部游戏的签到",
+                )
+            ],
+            platforms=("森空岛",),
+        )
     app_code = _skland_app_code(selected)
 
     updates: dict[str, str] = {}
@@ -212,7 +254,17 @@ async def _run_cloud_genshin_provider(
     from .protocols import cloud_genshin
 
     if enabled_games is not None and "genshin" not in enabled_games:
-        return ProviderRun(platforms=("米游社",))
+        return ProviderRun(
+            results=[
+                _skipped_platform_result(
+                    account_name=account_name,
+                    game="云原神",
+                    platform="米游社",
+                    reason="已关闭云原神的签到",
+                )
+            ],
+            platforms=("米游社",),
+        )
 
     results = await cloud_genshin.cloud_genshin_sign_in(
         token, account_name=account_name, account_uid=account_uid
@@ -265,7 +317,7 @@ async def _run_taygedo_provider(
         updates["TaygedoToken"] = final_token
     return ProviderRun(
         results=list(community_results),
-        platforms=(),
+        platforms=_taygedo_enabled_platforms(token, enabled_games),
         credential_updates=updates,
     )
 
@@ -303,6 +355,33 @@ def _resolve_taygedo_platforms(raw_token: str) -> tuple[str, ...]:
 
 def _taygedo_error_game(raw_token: str) -> str:
     return " / ".join(_resolve_taygedo_platforms(raw_token))
+
+
+def _taygedo_enabled_platforms(
+    raw_token: str,
+    enabled_games: frozenset[str] | None,
+) -> tuple[str, ...]:
+    """按账号开关与凭据判断本轮实际执行的渠道。
+
+    塔吉多社区与云异环共用一份凭据，但开关是分开的：只关云异环时仍然只该报
+    社区结果，只开云异环时也不该给社区补「没有可签到角色」。
+    """
+
+    from .protocols import taygedo
+
+    configured = _resolve_taygedo_platforms(raw_token)
+    game_ids: set[str] = set(taygedo.TAYGEDO_GAME_IDS)
+    if enabled_games is not None:
+        game_ids &= set(enabled_games)
+    cloud_enabled = enabled_games is None or "cloud" in enabled_games
+    return tuple(
+        platform
+        for platform, active in (
+            (TAYGEDO_PLATFORM, bool(game_ids)),
+            (TAYGEDO_CLOUD_PLATFORM, cloud_enabled),
+        )
+        if active and platform in configured
+    )
 
 
 def _single_platform(platform: str) -> PlatformResolver:
@@ -526,7 +605,13 @@ async def run_provider(
             platforms=resolved or _fallback_platform(provider),
         )
 
-    platforms = run.platforms or resolved or _fallback_platform(provider)
+    # 执行器能判断本轮实际跑哪些渠道时以它为准（例如塔吉多按游戏开关拆社区与云异环）；
+    # 返回 None 才按凭据推断，避免给关掉的渠道补一条「没有可签到角色」。
+    platforms = (
+        run.platforms
+        if run.platforms is not None
+        else (resolved or _fallback_platform(provider))
+    )
     return ProviderRun(
         results=_decorate_provider_run(provider, account_name, run, platforms),
         platforms=platforms,

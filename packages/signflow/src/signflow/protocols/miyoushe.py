@@ -915,8 +915,18 @@ async def miyoushe_sign_in(
     roles = _filter_enabled_roles(roles, enabled_games)
     if not roles:
         logger.info("米游社已关闭全部绑定游戏的签到")
-        await report_credential_update()
-        return results
+        # 不提前 return：账号级的米游币签到还要照常执行，同时给关闭的渠道留一条
+        # 「跳过」而不是让上层补成「未获取到可签到角色」。
+        results.append(
+            {
+                "account": f"{stuid}/米游社",
+                "game": "米游社",
+                "platform": "米游社",
+                "status": "跳过",
+                "reward": "",
+                "reason": "已关闭全部已绑定游戏的签到",
+            }
+        )
 
     # 逐游戏执行社区签到
     for index, role in enumerate(roles):

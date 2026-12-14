@@ -497,6 +497,19 @@ async def kuro_sign_in(
             and str(role.get("gameId", "")) in active_game_ids
         ]
         if not signable_roles:
+            if any(not role.get("_queryError") for role in roles):
+                # 绑定的角色都属于已关闭的游戏：关闭的渠道不该算失败。
+                results.append(
+                    {
+                        "account": f"{nick_name}/库街区",
+                        "game": "库街区",
+                        "platform": "库街区",
+                        "status": "跳过",
+                        "reward": "",
+                        "reason": "已关闭全部已绑定游戏的签到",
+                    }
+                )
+                return results
             logger.warning("未找到库街区绑定的游戏角色")
             return results
 
@@ -711,7 +724,7 @@ async def _get_role_list(
 
     all_roles = []
 
-    for game_id in game_ids or tuple(GAME_CONFIG):
+    for game_id in tuple(GAME_CONFIG) if game_ids is None else game_ids:
         game_name = GAME_CONFIG[game_id]["name"]
         try:
             response = await client.post(

@@ -27,6 +27,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from signflow.accounts import CommunityFacade
 from signflow.accounts_store import AccountsStore
@@ -81,17 +82,42 @@ class _FakeHttpClient:
 
 class _FakeResponse:
     def __init__(
-        self, payload: dict[str, Any], headers: dict[str, str] | None = None
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        *,
+        status_code: int = 200,
     ) -> None:
-        self.status_code = 200
+        self.status_code = status_code
         self.headers = headers or {}
         self._payload = payload
 
     def raise_for_status(self) -> None:
-        return None
+        if self.status_code >= 400:
+            request = httpx.Request("GET", "https://bbs-api.miyoushe.com")
+            raise httpx.HTTPStatusError(
+                f"HTTP {self.status_code}",
+                request=request,
+                response=httpx.Response(self.status_code, request=request),
+            )
 
     def json(self) -> dict[str, Any]:
         return self._payload
+
+
+class _SequenceHttpClient:
+    """按顺序返回预设响应的替身客户端，用来核对重试次数。"""
+
+    def __init__(self, responses: list[Any]) -> None:
+        self.responses = list(responses)
+        self.calls = 0
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        self.calls += 1
+        return self.responses.pop(0)
+
+    async def aclose(self) -> None:
+        return None
 
 
 def test_run_skips_network_when_blocked_today(monkeypatch: Any) -> None:
@@ -315,3 +341,49 @@ def test_account_store_persists_and_clears_coin_blocked_on(tmp_path: Any) -> Non
     cleared = facade.update_account(account.uid, coin_blocked_on="")
     assert cleared.coin_blocked_on == ""
     assert store.get(account.uid).coin_blocked_on == ""
+
+
+def _bbs_client_with(http_client: Any) -> Any:
+    client = object.__new__(coin._BbsClient)
+    client._session = _FakeSession()
+    client._cookie = COOKIE
+    client._client = http_client
+    return client
+
+
+def test_read_requests_retry_server_errors(monkeypatch: Any) -> None:
+    """读取类 GET 遇到 5xx 会退避重试，拿到 200 就正常返回。"""
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(coin.asyncio, "sleep", no_sleep)
+    http = _SequenceHttpClient(
+        [
+            _FakeResponse({"retcode": 0}, status_code=502),
+            _FakeResponse({"retcode": 0}, status_code=503),
+            _FakeResponse({"retcode": 0, "data": {"ok": True}}),
+        ]
+    )
+    client = _bbs_client_with(http)
+
+    data = asyncio.run(client.request("/apihub/wapi/getMissions?point_sn=myb"))
+
+    assert http.calls == 3
+    assert data == {"ok": True}
+
+
+def test_sign_in_is_not_replayed_on_server_error(monkeypatch: Any) -> None:
+    """写请求不重放 5xx：重复 signIn 只会放大风控。"""
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(coin.asyncio, "sleep", no_sleep)
+    http = _SequenceHttpClient([_FakeResponse({}, status_code=500)])
+    client = _bbs_client_with(http)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(client.request("/apihub/app/api/signIn", payload={"gids": "2"}))
+
+    assert http.calls == 1

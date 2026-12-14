@@ -301,6 +301,7 @@
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-check-ok { background: var(--sf-success); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-check-skip { background: color-mix(in srgb, var(--sf-muted) 35%, transparent); color: var(--sf-muted); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-check-bad { background: var(--sf-danger); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-check-warn { background: var(--sf-warning); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-main { min-width: 0; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-result-row-title { font-size: 13px; font-weight: 650; line-height: 1.35; }
@@ -495,6 +496,7 @@
 }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-ok { color: var(--sf-success); border-color: color-mix(in srgb, var(--sf-success) 24%, transparent); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-bad { color: var(--sf-danger); border-color: color-mix(in srgb, var(--sf-danger) 24%, transparent); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-warn { color: var(--sf-warning); border-color: color-mix(in srgb, var(--sf-warning) 24%, transparent); }
 
 /* ---------- Fields / table ---------- */
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 9px 12px; }

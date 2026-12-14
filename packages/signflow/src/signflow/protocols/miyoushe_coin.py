@@ -258,11 +258,18 @@ class _BbsClient:
         url: str,
         headers: Mapping[str, str],
         body: str,
+        *,
+        idempotent: bool,
     ) -> httpx.Response:
-        """发送请求；只对网络错误和 5xx 做有限退避重试。"""
+        """发送请求；网络错误可重试，5xx 只对幂等请求重试。
 
+        重复 POST `signIn` 只会让风控更容易命中，所以 5xx 不重放写请求；读取任务
+        定义/状态这类 GET 才做满 3 次退避重试。
+        """
+
+        attempts = _REQUEST_ATTEMPTS if idempotent else 2
         last_error: Exception | None = None
-        for attempt in range(_REQUEST_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 response = await self._client.request(
                     method,
@@ -273,11 +280,11 @@ class _BbsClient:
                 )
             except httpx.TransportError as error:
                 last_error = error
-                if attempt + 1 >= _REQUEST_ATTEMPTS:
+                if attempt + 1 >= attempts:
                     raise
                 await asyncio.sleep(_REQUEST_BACKOFF[attempt])
                 continue
-            if response.status_code >= 500 and attempt + 1 < _REQUEST_ATTEMPTS:
+            if idempotent and response.status_code >= 500 and attempt + 1 < attempts:
                 await asyncio.sleep(_REQUEST_BACKOFF[attempt])
                 continue
             response.raise_for_status()
@@ -302,6 +309,7 @@ class _BbsClient:
                 f"{_BBS_API}{path}",
                 self._headers(body),
                 body,
+                idempotent=payload is None,
             )
             raw = response.json()
         except httpx.HTTPError:

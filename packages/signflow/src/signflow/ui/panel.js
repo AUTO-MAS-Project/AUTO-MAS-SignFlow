@@ -134,7 +134,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const resultSummary = computed(() => {
         const results = lastResult.value?.results || [];
         const ok = results.filter(item => item.status === "成功" || item.status === "已签到" || item.status === "跳过").length;
-        return { total: results.length, ok, failed: results.length - ok };
+        const pending = results.filter(item => item.status === "待验证").length;
+        return { total: results.length, ok, pending, failed: Math.max(0, results.length - ok - pending) };
       });
       const lastSignedLabel = computed(() => {
         const finishedAt = lastResult.value?.finishedAt;
@@ -893,6 +894,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (status === "跳过") {
           return h("span", { class: ["sf-tag", "sf-skip"] }, status);
         }
+        if (status === "待验证") {
+          return h("span", { class: ["sf-tag", "sf-warn"] }, status);
+        }
         const ok = status === "成功" || status === "已签到";
         return h("span", { class: ["sf-tag", ok ? "sf-ok" : "sf-bad"] }, status || t(props.panel, "panel.result.failed", "失败"));
       }
@@ -932,27 +936,31 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         const finishedAt = formatResultTime(lastResult.value?.finishedAt);
         return h("div", { class: "sf-result-list" }, [...groups.entries()].map(([platform, items], groupIndex) => {
-          const failed = items.filter(item => !["成功", "已签到", "跳过"].includes(item.status)).length;
+          const failed = items.filter(item => !["成功", "已签到", "跳过", "待验证"].includes(item.status)).length;
+          const pending = items.filter(item => item.status === "待验证").length;
           const hasSkip = items.some(item => item.status === "跳过");
           const summaryLabel = failed
             ? t(props.panel, "panel.result.groupFailed", "{count} 项失败").replace("{count}", String(failed))
-            : hasSkip
-              ? t(props.panel, "panel.result.groupDone", "全部完成")
-              : t(props.panel, "panel.result.groupOk", "全部成功");
+            : pending
+              ? t(props.panel, "panel.result.groupPending", "{count} 项待验证").replace("{count}", String(pending))
+              : hasSkip
+                ? t(props.panel, "panel.result.groupDone", "全部完成")
+                : t(props.panel, "panel.result.groupOk", "全部成功");
           return h("article", { class: "sf-result-card", key: `${platform}-${groupIndex}` }, [
             h("div", { class: "sf-result-head" }, [
               h("div", { class: "sf-result-title" }, [
                 h("strong", { class: "sf-result-game" }, platform),
                 h("span", { class: "sf-result-platform" }, `${items.length} ${t(props.panel, "panel.result.count", "条签到结果")}`),
               ]),
-              h("span", { class: ["sf-tag", failed ? "sf-bad" : "sf-ok"] }, summaryLabel),
+              h("span", { class: ["sf-tag", failed ? "sf-bad" : pending ? "sf-warn" : "sf-ok"] }, summaryLabel),
             ]),
             h("div", { class: "sf-result-rows" }, items.map((item, index) => {
               const ok = item.status === "成功" || item.status === "已签到";
               const skipped = item.status === "跳过";
+              const pendingRow = item.status === "待验证";
               const reason = resultReason(item);
               return h("div", { class: "sf-result-row", key: index }, [
-                h("span", { class: ["sf-result-check", ok ? "sf-check-ok" : skipped ? "sf-check-skip" : "sf-check-bad"] }, ok ? "✓" : skipped ? "–" : "!"),
+                h("span", { class: ["sf-result-check", ok ? "sf-check-ok" : skipped ? "sf-check-skip" : pendingRow ? "sf-check-warn" : "sf-check-bad"] }, ok ? "✓" : skipped ? "–" : "!"),
                 h("div", { class: "sf-result-main" }, [
                   h("div", { class: "sf-result-row-head" }, [
                     h("strong", { class: "sf-result-row-title" }, item.game || "-"),
@@ -1536,6 +1544,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("div", { class: "sf-result-summary" }, [
               h("span", { class: "sf-summary-chip" }, `${t(props.panel, "panel.sign.total", "结果")} ${resultSummary.value.total}`),
               h("span", { class: "sf-summary-chip sf-summary-ok" }, `${t(props.panel, "panel.sign.ok", "成功")} ${resultSummary.value.ok}`),
+              resultSummary.value.pending
+                ? h("span", { class: "sf-summary-chip sf-summary-warn" }, `${t(props.panel, "panel.sign.pending", "待验证")} ${resultSummary.value.pending}`)
+                : null,
               h("span", { class: "sf-summary-chip sf-summary-bad" }, `${t(props.panel, "panel.sign.failed", "失败")} ${resultSummary.value.failed}`),
             ]),
             renderResults(),

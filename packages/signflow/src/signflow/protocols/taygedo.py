@@ -1156,14 +1156,36 @@ async def _sign_taygedo_games(
             uid,
             device_id,
             proxy=proxy,
+            # 只查打开的游戏：关掉的游戏不发角色请求，也不参与「是否查全」。
+            game_ids=(
+                None
+                if enabled_games is None
+                else tuple(
+                    game_id for game_id in TAYGEDO_GAME_IDS if game_id in enabled_games
+                )
+            ),
         )
     elif lookup_complete is None:
         lookup_complete = True
     assert lookup_complete is not None
     if enabled_games is not None:
+        bound_roles = roles
         roles = [
             role for role in roles if str(role.get("gameId") or "") in enabled_games
         ]
+        if not roles and bound_roles:
+            # 绑定的角色都属于已关闭的游戏：关闭的渠道不该算失败。
+            logger.info("塔吉多已关闭全部已绑定游戏的签到")
+            return [
+                {
+                    "account": f"{account}/应用内游戏",
+                    "game": "应用内游戏",
+                    "platform": "塔吉多",
+                    "status": "跳过",
+                    "reward": "",
+                    "reason": "已关闭全部已绑定游戏的签到",
+                }
+            ]
     if not roles:
         if lookup_complete:
             logger.info("塔吉多未绑定应用内游戏，跳过游戏日常任务")
@@ -1283,8 +1305,13 @@ async def _get_taygedo_game_roles_with_status(
     device_id: str,
     *,
     proxy: str | None,
+    game_ids: tuple[str, ...] | None = None,
 ) -> tuple[list[dict[str, str]], bool]:
-    """读取带游戏归属的角色卡，旧接口仅作为兼容回退。"""
+    """读取带游戏归属的角色卡，旧接口仅作为兼容回退。
+
+    ``game_ids`` 给定时只查这些游戏：账号关掉的游戏不该再发角色请求，更不该把
+    它的查询失败算进「角色接口是否查全」。
+    """
 
     async with create_community_client(proxy=proxy) as client:
         # 角色卡响应带有明确 gameId，是区分幻塔和异环的唯一可靠来源。
@@ -1312,6 +1339,7 @@ async def _get_taygedo_game_roles_with_status(
                 role
                 for raw_role in _extract_role_records(raw_cards)
                 if (role := _normalise_game_role(raw_role))
+                and (game_ids is None or str(role.get("gameId") or "") in game_ids)
             ]
             if roles:
                 return _deduplicate_game_roles(roles), True
@@ -1366,10 +1394,11 @@ async def _get_taygedo_game_roles_with_status(
                 return [], False
 
         # 旧接口按请求参数返回角色；最终按游戏 ID 和角色 ID 去重，避免重复映射。
+        queried_game_ids = TAYGEDO_GAME_IDS if game_ids is None else game_ids
         role_batches = await asyncio.gather(
-            *(load_roles(game_id) for game_id in TAYGEDO_GAME_IDS)
+            *(load_roles(game_id) for game_id in queried_game_ids)
         )
-        for game_id, (batch, query_ok) in zip(TAYGEDO_GAME_IDS, role_batches):
+        for game_id, (batch, query_ok) in zip(queried_game_ids, role_batches):
             roles.extend(batch)
             if not query_ok:
                 failed_game_ids.add(game_id)

@@ -23,6 +23,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from typing import Any
 
 import pytest
 from signflow.games import (
@@ -32,9 +34,10 @@ from signflow.games import (
     is_game_enabled,
     normalise_switches,
 )
-from signflow.protocols import kuro, miyoushe
+from signflow.protocols import kuro, miyoushe, skland
 from signflow.protocols.taygedo import _taygedo_community_ids_for_roles
-from signflow.providers import _skland_app_code
+from signflow.providers import _skland_app_code, _taygedo_enabled_platforms
+from signflow.results import build_skland_sign_results
 
 
 def test_catalog_matches_protocol_game_ids() -> None:
@@ -120,11 +123,112 @@ def test_kuro_empty_token_only_reports_enabled_games() -> None:
     assert asyncio.run(kuro.kuro_sign_in("", enabled_games=frozenset())) == []
 
 
+def test_kuro_reports_skip_when_bound_games_are_disabled(
+    monkeypatch: Any,
+) -> None:
+    """绑定角色都属于关闭的游戏时给「跳过」，不能算成没有可签到角色。"""
+
+    async def fake_user_info(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"userId": "user-1", "nickName": "nick"}
+
+    async def fake_role_list(*_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
+        return [
+            {"gameId": "2", "serverId": "1", "roleId": "role-1", "roleName": "角色"}
+        ]
+
+    monkeypatch.setattr(kuro, "_get_user_info", fake_user_info)
+    monkeypatch.setattr(kuro, "_get_role_list", fake_role_list)
+
+    results = asyncio.run(
+        kuro.kuro_sign_in("token-value", enabled_games=frozenset({"3"}))
+    )
+
+    assert [(item["status"], item["game"]) for item in results] == [("跳过", "库街区")]
+
+
+def test_miyoushe_reports_skip_when_bound_games_are_disabled(
+    monkeypatch: Any,
+) -> None:
+    """米游社只开未绑定游戏时给「跳过」，而不是「未获取到可签到角色」。"""
+
+    async def fake_roles(*_args: Any, **_kwargs: Any) -> list[dict[str, object]]:
+        return [
+            {
+                "game_biz": "hk4e_cn",
+                "region": "cn_gf01",
+                "game_uid": "100000001",
+                "nickname": "旅行者",
+            }
+        ]
+
+    monkeypatch.setattr(miyoushe, "_get_game_roles", fake_roles)
+
+    results = asyncio.run(
+        miyoushe.miyoushe_sign_in(
+            "stuid=100000001; cookie_token=token",
+            coin_enabled=False,
+            enabled_games=frozenset({"hyg_cn"}),
+        )
+    )
+
+    assert [(item["status"], item["platform"]) for item in results] == [
+        ("跳过", "米游社"),
+    ]
+
+
 def test_skland_app_code_follows_enabled_games() -> None:
     assert _skland_app_code(None) == "all"
     assert _skland_app_code(frozenset({"arknights", "endfield"})) == "all"
     assert _skland_app_code(frozenset({"arknights"})) == "arknights"
     assert _skland_app_code(frozenset({"endfield"})) == "endfield"
+    with pytest.raises(ValueError, match="没有启用任何游戏"):
+        _skland_app_code(frozenset())
+
+
+def test_skland_single_game_result_is_wrapped_for_normalisation() -> None:
+    """只开一个游戏时，平铺结果要包成按游戏键组织的结构才能被归一化。
+
+    协议层单游戏模式返回 `{"成功": [...], ...}`，`build_skland_sign_results` 只认
+    `{"arknights": ..., "endfield": ...}`；少包这一层会把签到成功判成
+    「未返回可识别的签到结果」。
+    """
+
+    flat = {
+        "成功": ["a/终末地(1)"],
+        "重复": [],
+        "失败": [],
+        "总计": 1,
+        "奖励": {"a/终末地(1)": "100 玉"},
+        "失败原因": {},
+    }
+    raw = skland.wrap_single_game_result("endfield", flat)
+
+    assert set(raw) == {"endfield"}
+    rows = build_skland_sign_results(raw, account_name="acc", account_uid="uid-1")
+    assert [(row["status"], row["game"], row["reward"]) for row in rows] == [
+        ("成功", "终末地", "100 玉"),
+    ]
+
+
+def test_taygedo_platforms_follow_game_switches() -> None:
+    """关闭的渠道不参与结果归集：只开云异环时不该再冒出塔吉多。"""
+
+    token = json.dumps(
+        {
+            "accessToken": "access-token",
+            "uid": "uid-1",
+            "cloudToken": "cloud-token",
+            "cloudUserId": "cloud-uid",
+        }
+    )
+
+    assert _taygedo_enabled_platforms(token, None) == ("塔吉多", "云异环")
+    assert _taygedo_enabled_platforms(token, frozenset({"1256"})) == ("塔吉多",)
+    assert _taygedo_enabled_platforms(token, frozenset({"cloud"})) == ("云异环",)
+    assert _taygedo_enabled_platforms(token, frozenset({"1289", "cloud"})) == (
+        "塔吉多",
+        "云异环",
+    )
 
 
 def test_taygedo_community_filter_uses_role_game_ids() -> None:
