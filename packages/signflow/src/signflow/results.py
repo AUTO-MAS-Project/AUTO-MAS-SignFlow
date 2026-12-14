@@ -130,8 +130,6 @@ def build_skland_sign_results(
                         "status": "跳过",
                         "reward": "",
                         "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
-                        # 查询成功、确认没角色：本条不该否决同平台其它成功项。
-                        "_no_roles": True,
                     }
                 )
                 continue

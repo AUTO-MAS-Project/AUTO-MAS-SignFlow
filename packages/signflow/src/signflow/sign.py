@@ -62,9 +62,9 @@ def is_sign_completed(item: dict[str, object]) -> bool:
     米游币等可选阶段失败时仍带 ``_optional``，只用于展示，不能阻塞
     同平台已经成功的游戏签到。
 
-    「查询成功但没有可签角色」的跳过带 ``_no_roles``：它本身没有奖励，也不能
-    单独把平台算成已签到（见 `all_enabled_platforms_signed`），但同平台已经有
-    成功项时不该再否决那一轮。
+    「跳过」表示这条渠道没有可做的事（没有可签角色，或用户关掉了该渠道）：
+    它不带奖励，也不能单独把平台算成已签到（见 `all_enabled_platforms_signed`），
+    但同平台已经有成功项时不该再否决那一轮。
     """
 
     if bool(item.get("_optional")):
@@ -72,7 +72,7 @@ def is_sign_completed(item: dict[str, object]) -> bool:
     status = str(item.get("status") or "").strip()
     if status in SIGN_SUCCESS_STATUSES:
         return True
-    if status == "跳过" and bool(item.get("_no_roles")):
+    if status == "跳过":
         return True
     return bool(item.get("_completed"))
 

@@ -1207,8 +1207,6 @@ async def _sign_taygedo_games(
                     "status": "跳过",
                     "reward": "",
                     "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
-                    # 查询成功、确认没角色：不带奖励，但不否决同平台的其它结果。
-                    "_no_roles": True,
                 }
             ]
         logger.warning("塔吉多游戏角色接口未完成，应用内游戏日常任务跳过")

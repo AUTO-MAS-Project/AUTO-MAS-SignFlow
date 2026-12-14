@@ -353,7 +353,6 @@ def test_forced_run_marks_signed_when_no_roles_skip_accompanies_success(
                         "platform": "森空岛",
                         "status": "跳过",
                         "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
-                        "_no_roles": True,
                     },
                 ],
                 platforms=("森空岛",),
@@ -374,12 +373,47 @@ def test_all_skips_are_not_counted_as_signed() -> None:
             "account_uid": "uid-1",
             "platform": "森空岛",
             "status": "跳过",
-            "_no_roles": True,
         }
     ]
 
     assert not all_enabled_platforms_signed(
         results, account_uid="uid-1", enabled_platforms=["森空岛"]
+    )
+
+
+def test_channel_disabled_skip_does_not_block_platform_completion() -> None:
+    """关闭某个渠道（如云原神）留下的跳过，不能否决同平台已成功的游戏。"""
+
+    results: list[dict[str, object]] = [
+        {
+            "account_uid": "uid-1",
+            "platform": "米游社",
+            "game": "原神",
+            "status": "成功",
+        },
+        {
+            "account_uid": "uid-1",
+            "platform": "米游社",
+            "game": "云原神",
+            "status": "跳过",
+            "reason": "已关闭云原神的签到",
+        },
+    ]
+
+    assert all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["米游社"]
+    )
+
+
+def test_rows_without_uid_do_not_match_any_account() -> None:
+    """没有账号 UID 的结果对不上任何账号：归一化必须补，否则强制重签会漏记。"""
+
+    results: list[dict[str, object]] = [
+        {"account": "主号/原神", "platform": "米游社", "status": "成功"}
+    ]
+
+    assert not all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["米游社"]
     )
 
 

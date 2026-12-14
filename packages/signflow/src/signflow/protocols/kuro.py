@@ -510,8 +510,6 @@ async def kuro_sign_in(
                     "status": "跳过",
                     "reward": "",
                     "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
-                    # 查询成功、确认没角色：不带奖励，但不否决同平台的其它结果。
-                    "_no_roles": True,
                 }
             )
             return results

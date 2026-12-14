@@ -37,6 +37,7 @@ from signflow.games import (
 from signflow.protocols import kuro, miyoushe, skland, taygedo
 from signflow.protocols.taygedo import _taygedo_community_ids_for_roles
 from signflow.providers import (
+    MIYOUSHE_PROVIDER,
     SKLAND_PROVIDER,
     _skland_app_code,
     _taygedo_enabled_platforms,
@@ -146,7 +147,6 @@ def test_kuro_reports_skip_when_no_signable_role(monkeypatch: Any) -> None:
 
     assert [(item["status"], item["game"]) for item in results] == [("跳过", "库街区")]
     assert "没有可签到的角色" in str(results[0]["reason"])
-    assert results[0]["_no_roles"] is True
 
 
 def test_kuro_query_error_still_reports_failure(monkeypatch: Any) -> None:
@@ -206,6 +206,59 @@ def test_skland_app_code_follows_enabled_games() -> None:
     assert _skland_app_code(frozenset({"endfield"})) == "endfield"
     with pytest.raises(ValueError, match="没有启用任何游戏"):
         _skland_app_code(frozenset())
+
+
+def test_provider_rows_inherit_account_uid(monkeypatch: Any) -> None:
+    """协议结果只认识别名/昵称：归一化要补账号 UID，完成判据才认得出这些行。"""
+
+    async def fake_sign_in(*_args: Any, **_kwargs: Any) -> list[dict[str, object]]:
+        return [
+            {
+                "account": "主号/原神",
+                "game": "原神",
+                "platform": "米游社",
+                "status": "成功",
+                "reward": "",
+                "reason": "",
+            }
+        ]
+
+    monkeypatch.setattr(miyoushe, "miyoushe_sign_in", fake_sign_in)
+
+    run = asyncio.run(
+        run_provider(
+            MIYOUSHE_PROVIDER,
+            "cookie",
+            account_name="主号",
+            account_uid="uid-1",
+            enabled_games=frozenset({"hk4e_cn"}),
+        )
+    )
+
+    assert [row["account_uid"] for row in run.results] == ["uid-1"]
+
+
+def test_empty_platform_result_carries_account_uid(monkeypatch: Any) -> None:
+    """平台没返回任何行时补的占位失败也要带账号 UID，别让它成为「别人的结果」。"""
+
+    async def fake_sign_in(*_args: Any, **_kwargs: Any) -> list[dict[str, object]]:
+        return []
+
+    monkeypatch.setattr(miyoushe, "miyoushe_sign_in", fake_sign_in)
+
+    run = asyncio.run(
+        run_provider(
+            MIYOUSHE_PROVIDER,
+            "cookie",
+            account_name="主号",
+            account_uid="uid-1",
+            enabled_games=frozenset({"hk4e_cn"}),
+        )
+    )
+
+    assert [(row["status"], row["account_uid"]) for row in run.results] == [
+        ("失败", "uid-1")
+    ]
 
 
 def test_skland_single_game_result_is_wrapped_for_normalisation() -> None:
@@ -283,8 +336,6 @@ def test_skland_empty_role_list_is_skip_not_failure(
         ("跳过", game_name)
     ]
     assert "没有可签到的角色" in str(run.results[0]["reason"])
-    # 归一化与平台归集都要保住这个标记，完成判据才认得出「确认无角色」。
-    assert run.results[0]["_no_roles"] is True
 
 
 def test_skland_query_error_is_not_turned_into_skip() -> None:

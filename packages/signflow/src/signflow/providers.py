@@ -454,11 +454,11 @@ PROVIDERS_BY_TOKEN_FIELD = {provider.token_field: provider for provider in PROVI
 
 
 def _empty_platform_result(
-    provider: SignProvider, account_name: str, platform: str
+    provider: SignProvider, account_name: str, account_uid: str, platform: str
 ) -> dict[str, object]:
     return {
         "account": account_name,
-        "account_uid": "",
+        "account_uid": account_uid,
         "game": "",
         "platform": platform,
         "status": "失败",
@@ -468,11 +468,19 @@ def _empty_platform_result(
     }
 
 
-def _normalize_result(item: object, account_name: str) -> dict[str, object]:
+def _normalize_result(
+    item: object, account_name: str, account_uid: str
+) -> dict[str, object]:
+    """把协议原始结果翻译成统一字段。
+
+    ``account_uid`` 必须落到每一条结果上：完成判据按账号过滤，协议实现只认识别名/
+    昵称，没带 uid 的行会被当成别的账号而漏掉，强制重签就会漏记当天完成。
+    """
+
     raw = dict(item) if isinstance(item, dict) else {}
     result = {
         "account": str(raw.get("account") or account_name),
-        "account_uid": str(raw.get("account_uid") or ""),
+        "account_uid": str(raw.get("account_uid") or account_uid),
         "game": str(raw.get("game") or ""),
         "platform": str(raw.get("platform") or ""),
         "status": str(raw.get("status") or "失败"),
@@ -482,23 +490,25 @@ def _normalize_result(item: object, account_name: str) -> dict[str, object]:
     # 可选任务（如米游币）失败不能拉低游戏签到的完成判据，宿主靠这个标记区分。
     if raw.get("_optional"):
         result["_optional"] = True
-    # 「查询成功但没有可签角色」的跳过：不算签到成功，也不否决同平台的其它结果。
-    if raw.get("_no_roles"):
-        result["_no_roles"] = True
     return result
 
 
 def _decorate_provider_run(
     provider: SignProvider,
     account_name: str,
+    account_uid: str,
     run: ProviderRun,
     platforms: tuple[str, ...],
 ) -> list[dict[str, object]]:
-    results = [_normalize_result(item, account_name) for item in run.results]
+    results = [
+        _normalize_result(item, account_name, account_uid) for item in run.results
+    ]
     covered = {str(item.get("platform") or "") for item in results}
     for platform in platforms:
         if platform and platform not in covered:
-            results.append(_empty_platform_result(provider, account_name, platform))
+            results.append(
+                _empty_platform_result(provider, account_name, account_uid, platform)
+            )
     return results
 
 
@@ -616,7 +626,9 @@ async def run_provider(
         else (resolved or _fallback_platform(provider))
     )
     return ProviderRun(
-        results=_decorate_provider_run(provider, account_name, run, platforms),
+        results=_decorate_provider_run(
+            provider, account_name, account_uid, run, platforms
+        ),
         platforms=platforms,
         credential_updates=run.credential_updates,
     )
