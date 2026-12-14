@@ -62,6 +62,9 @@ ROLES_URL = "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
 SIGN_URL = "https://api-takumi.mihoyo.com/event/luna/sign"
 ZZZ_SIGN_URL = "https://act-nap-api.mihoyo.com/event/luna/zzz/sign"
 ZZZ_INFO_URL = "https://act-nap-api.mihoyo.com/event/luna/zzz/info"
+# 星布谷地在 api-takumi 上使用游戏专属的 /event/luna/hyg 路径。
+PLANET_SIGN_URL = "https://api-takumi.mihoyo.com/event/luna/hyg/sign"
+PLANET_INFO_URL = "https://api-takumi.mihoyo.com/event/luna/hyg/info"
 HOME_URL = "https://api-takumi.mihoyo.com/event/luna/home"
 INFO_URL = "https://api-takumi.mihoyo.com/event/luna/info"
 
@@ -142,6 +145,8 @@ class MiyousheSession:
     uid: str
     device_id: str = field(repr=False)
     capabilities: MiyousheSessionCapabilities
+    # 用户在「管理账号」里填写的设备指纹；为空时请求头不发送该字段。
+    device_fp: str = field(default="", repr=False)
 
 
 class _SignOutcome(tuple):
@@ -225,6 +230,18 @@ GAME_CONFIG = {
         "sign_url": SIGN_URL,
         "signgame": "",
         "extra_headers": {
+            "Origin": "https://act.mihoyo.com",
+            "Referer": "https://act.mihoyo.com/",
+        },
+    },
+    "hyg_cn": {
+        "name": "星布谷地",
+        "act_id": "e202611241658231",
+        "sign_url": PLANET_SIGN_URL,
+        "info_url": PLANET_INFO_URL,
+        "signgame": "hyg",
+        "extra_headers": {
+            "x-rpc-signgame": "hyg",
             "Origin": "https://act.mihoyo.com",
             "Referer": "https://act.mihoyo.com/",
         },
@@ -438,8 +455,18 @@ def _ensure_auth_aliases(cookies: Dict[str, str]) -> None:
             cookies[target] = cookies[source]
 
 
-def prepare_miyoushe_session(cookie: str) -> MiyousheSession:
-    """统一解析米游社 Cookie、认证别名、设备 ID 和脱敏能力。"""
+def prepare_miyoushe_session(
+    cookie: str,
+    *,
+    device_id: str = "",
+    device_fp: str = "",
+) -> MiyousheSession:
+    """统一解析米游社 Cookie、认证别名、设备 ID 和脱敏能力。
+
+    传入 ``device_id`` 时优先使用账号里持久化的值；为空才按 Cookie 派生。
+    这样同一账号在 Cookie 轮换后仍保持同一设备身份，减少 signIn 被判定为
+    新设备的概率。``device_fp`` 只在用户显式填写时随请求发送。
+    """
 
     cookies = _parse_cookie(cookie)
     _ensure_auth_aliases(cookies)
@@ -456,8 +483,9 @@ def prepare_miyoushe_session(cookie: str) -> MiyousheSession:
     return MiyousheSession(
         cookies=cookies,
         uid=uid,
-        device_id=_generate_device_id(cookie),
+        device_id=str(device_id or "").strip() or _generate_device_id(cookie),
         capabilities=capabilities,
+        device_fp=str(device_fp or "").strip(),
     )
 
 
@@ -674,6 +702,17 @@ async def derive_miyoushe_cookie_token(
 # ==================== 签到主流程 ====================
 
 
+def _filter_enabled_roles(
+    roles: list[dict[str, object]],
+    enabled_games: frozenset[str] | None,
+) -> list[dict[str, object]]:
+    """按账号的游戏开关过滤角色；`None` 表示清单内全部开启。"""
+
+    if enabled_games is None:
+        return list(roles)
+    return [role for role in roles if str(role.get("game_biz") or "") in enabled_games]
+
+
 async def miyoushe_sign_in(
     cookie: str,
     proxy: str | None = None,
@@ -682,6 +721,11 @@ async def miyoushe_sign_in(
     account_uid: str = "",
     on_credential_update: Callable[[str], Awaitable[None]] | None = None,
     coin_enabled: bool = False,
+    coin_blocked_on: str = "",
+    on_coin_blocked: Callable[[str], Awaitable[None]] | None = None,
+    device_id: str = "",
+    device_fp: str = "",
+    enabled_games: frozenset[str] | None = None,
 ) -> list[dict[str, object]]:
     """米游社社区签到
 
@@ -697,7 +741,12 @@ async def miyoushe_sign_in(
         account_name: AUTO-MAS 账号组别名
         account_uid: AUTO-MAS 账号组 UUID
         on_credential_update: 凭据被替换后的可选回写回调
-        coin_enabled: 是否在同一次米游社签到内追加米游币每日任务
+        coin_enabled: 是否在同一次米游社签到内追加米游币讨论区签到
+        coin_blocked_on: 米游币当天已触发人机验证的日期，命中时不再自动重试
+        on_coin_blocked: 米游币触发人机验证后的状态回写回调
+        device_id: 账号持久化的米游社设备 ID；为空时按 Cookie 派生
+        device_fp: 账号持久化的米游社设备指纹；为空时不发送该请求头
+        enabled_games: 只签这些 game_biz；`None` 表示清单内全部开启
 
     Returns:
         签到结果列表，每项包含 account, game, platform, status, reward, reason
@@ -713,7 +762,7 @@ async def miyoushe_sign_in(
         except Exception as e:
             _log_miyoushe_exception("米游社凭据回写失败", e)
 
-    session = prepare_miyoushe_session(cookie)
+    session = prepare_miyoushe_session(cookie, device_id=device_id, device_fp=device_fp)
     cookies = dict(session.cookies)
     stuid = session.uid
     device_id = session.device_id
@@ -863,6 +912,12 @@ async def miyoushe_sign_in(
         await report_credential_update()
         return results
 
+    roles = _filter_enabled_roles(roles, enabled_games)
+    if not roles:
+        logger.info("米游社已关闭全部绑定游戏的签到")
+        await report_credential_update()
+        return results
+
     # 逐游戏执行社区签到
     for index, role in enumerate(roles):
         game_biz = role.get("game_biz", "")
@@ -1007,8 +1062,8 @@ async def miyoushe_sign_in(
         if index < len(roles) - 1:
             await asyncio.sleep(random.uniform(2.0, 8.0))
 
-    # 米游币是账号级可选任务，复用本轮已刷新过的 Cookie，并且只影响自己的
-    # 结果行；任务失败不能回滚或清空游戏签到结果。
+    # 米游币签到是账号级可选阶段，复用本轮已刷新过的 Cookie，并且只影响自己的
+    # 结果行；失败不能回滚或清空游戏签到结果。
     if coin_enabled:
         try:
             from .miyoushe_coin import run_miyoushe_coin_tasks
@@ -1018,9 +1073,13 @@ async def miyoushe_sign_in(
                 account_name=account_name,
                 account_uid=account_uid,
                 proxy=proxy,
+                device_id=device_id,
+                device_fp=session.device_fp,
+                coin_blocked_on=coin_blocked_on,
+                on_coin_blocked=on_coin_blocked,
             )
         except Exception:
-            logger.exception("米游币任务执行失败，已保留米游社游戏签到结果")
+            logger.exception("米游币签到执行失败，已保留米游社游戏签到结果")
         else:
             if coin_result:
                 results.insert(0, coin_result)

@@ -52,6 +52,17 @@ def test_metadata_reports_stable_ids_and_token_actions(monkeypatch) -> None:
     assert by_field["SklandToken"].actions == ["refresh"]
     assert by_field["KuroToken"].actions == ["smsLogin"]
     assert by_field["MiyousheToken"].actions == []
+    assert [game.id for game in by_field["MiyousheToken"].games] == [
+        "hk4e_cn",
+        "hkrpg_cn",
+        "nap_cn",
+        "bh2_cn",
+        "bh3_cn",
+        "nxx_cn",
+        "hyg_cn",
+    ]
+    assert by_field["MiyousheToken"].games[-1].name == "星布谷地"
+    assert [game.id for game in by_field["CloudGenshinToken"].games] == ["genshin"]
     assert result.features == {"notes": "ready", "gacha": "ready", "token": "ready"}
 
 

@@ -460,6 +460,9 @@
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch input:checked + .sf-switch-track::after { transform: translateX(15px); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch input:disabled + .sf-switch-track { opacity: .5; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch-label { color: var(--sf-muted); font-size: 11px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch-sm .sf-switch-track { width: 30px; height: 17px; flex-basis: 30px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch-sm .sf-switch-track::after { width: 13px; height: 13px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-switch-sm input:checked + .sf-switch-track::after { transform: translateX(13px); }
 
 /* ---------- Tags, chips ---------- */
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-tags { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -631,6 +634,65 @@
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-drawer-note p { margin: 0; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-field-head .sf-field-label { margin: 0; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-hint { margin: 0; color: var(--sf-muted); font-size: 11px; line-height: 1.55; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-list { display: flex; flex-direction: column; gap: 9px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border: 1px solid var(--sf-border);
+  border-radius: 12px;
+  background: var(--sf-bg-soft);
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-name { color: var(--sf-text); font-size: 12px; font-weight: 650; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-count { color: var(--sf-muted); font-size: 11px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-note {
+  padding: 1px 6px;
+  border: 1px solid var(--sf-border);
+  border-radius: 999px;
+  color: var(--sf-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-actions button {
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sf-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-actions button:hover { background: color-mix(in srgb, var(--sf-primary) 9%, transparent); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-group-actions button:disabled { opacity: .35; cursor: default; background: transparent; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--sf-bg);
+  transition: opacity .15s ease, border-color .15s ease;
+}
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-row:hover { border-color: var(--sf-border); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-row-off { opacity: .58; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-name { overflow: hidden; color: var(--sf-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-empty {
+  padding: 12px;
+  border: 1px dashed var(--sf-border);
+  border-radius: 10px;
+  color: var(--sf-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-login-link {
   display: inline-flex;
   align-items: center;
@@ -683,6 +745,7 @@
 @media (max-width: 620px) {
   .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-drawer { width: 100%; }
   .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-drawer-head, .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-drawer-body, .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-drawer-foot { padding-left: 16px; padding-right: 16px; }
+  .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-game-grid { grid-template-columns: 1fr; }
 }
 
 /* ---------- Token login dialog ---------- */

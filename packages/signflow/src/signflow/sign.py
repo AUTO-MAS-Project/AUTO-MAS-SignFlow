@@ -36,6 +36,7 @@ from typing import Any
 from auto_mas_core.host.utils import UTC8, get_logger
 
 from .accounts import CommunityFacade, CredentialConflict
+from .games import is_game_enabled
 from .providers import (
     PROVIDERS,
     SignProvider,
@@ -176,6 +177,9 @@ class SignFacade:
         for account in community.accounts():
             account_name = account.name or "默认账号"
             account_uid = str(account.uid)
+            account_device_id = str(getattr(account, "device_id", "") or "")
+            account_device_fp = str(getattr(account, "device_fp", "") or "")
+            coin_blocked_on = str(getattr(account, "coin_blocked_on", "") or "")
 
             if not account.enabled:
                 continue
@@ -195,13 +199,31 @@ class SignFacade:
                 # 云原神只在本轮从米游社 Cookie 换取临时凭据；旧字段继续作为
                 # 没有米游社凭据时的兼容后备，不回写临时 token。
                 runtime_tokens["CloudGenshinToken"] = miyoushe_token
-            configured = [
-                provider
-                for provider in providers
-                if is_credential_configured(
-                    runtime_tokens.get(provider.token_field, "")
+            game_switches = getattr(account, "game_switches", None)
+            enabled_by_platform = {
+                provider.platform_id: frozenset(
+                    game.id
+                    for game in provider.games
+                    if is_game_enabled(game_switches, provider.platform_id, game.id)
                 )
-            ]
+                for provider in providers
+            }
+            configured = []
+            disabled_providers: list[str] = []
+            for provider in providers:
+                if not is_credential_configured(
+                    runtime_tokens.get(provider.token_field, "")
+                ):
+                    continue
+                if provider.games and not enabled_by_platform[provider.platform_id]:
+                    disabled_providers.append(provider.log_name)
+                    continue
+                configured.append(provider)
+            if disabled_providers:
+                logger.debug(
+                    f"[{account_name}] 已关闭全部游戏的平台跳过："
+                    f"{'、'.join(disabled_providers)}"
+                )
             if not configured:
                 continue
 
@@ -265,6 +287,17 @@ class SignFacade:
                         # 让内置 provider 保留其既有收尾兜底，同时由本层记录失败状态。
                         raise RuntimeError(f"{field}凭据保存失败")
 
+            async def persist_coin_blocked(when: str) -> None:
+                """记录米游币当日熔断，避免后续轮次继续撞人机验证。"""
+
+                try:
+                    community.mark_coin_blocked(account_uid, when)
+                except Exception as error:
+                    logger.warning(
+                        f"[{account_name}] 保存米游币待验证状态失败: "
+                        f"{type(error).__name__}"
+                    )
+
             # 不同社区互不依赖，按注册顺序并发执行，完成后仍按固定顺序合并结果。
             # 信号量只约束本账号这一轮：宿主对同一轮签到本来就有锁，跨账号并行
             # 由宿主决定，插件不额外串行化用户操作。
@@ -280,6 +313,15 @@ class SignFacade:
                         account_uid=account_uid,
                         on_credential_update=persist_credential_update,
                         coin_enabled=coin_enabled,
+                        coin_blocked_on=coin_blocked_on,
+                        on_coin_blocked=persist_coin_blocked,
+                        device_id=account_device_id,
+                        device_fp=account_device_fp,
+                        enabled_games=(
+                            enabled_by_platform[provider.platform_id]
+                            if provider.games
+                            else None
+                        ),
                     )
 
             provider_runs = await asyncio.gather(

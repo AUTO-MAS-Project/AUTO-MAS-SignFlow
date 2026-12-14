@@ -38,6 +38,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from .accounts_store import TOKEN_FIELDS, AccountRecord, AccountsStore
+from .games import effective_switches, normalise_switches
 
 __all__ = ["CommunityAccount", "CommunityFacade", "CredentialConflict"]
 
@@ -68,11 +69,20 @@ class CommunityAccount:
     # 最近一次签到日期（本地时区的 YYYY-MM-DD）。签到插件据此跳过今日已签的账号，
     # 与宿主 `LastSignDate.strftime("%Y-%m-%d")` 的判据保持同一形态。
     last_signed_on: str = ""
+    # 米游币讨论区签到触发人机验证的日期；当天不再自动重试。
+    coin_blocked_on: str = ""
+    # 已展开的「平台:游戏」开关；未出现过的键视为开启。
+    game_switches: dict[str, bool] = field(default_factory=dict, repr=False)
 
     def has_token(self, token_field: str) -> bool:
         """判断某个平台凭据是否已配置。"""
 
         return bool(self.tokens.get(token_field, ""))
+
+    def game_enabled(self, platform_id: str, game_id: str) -> bool:
+        """判断该账号下某社区游戏是否开启签到。"""
+
+        return self.game_switches.get(f"{platform_id}:{game_id}", True)
 
 
 class CommunityFacade:
@@ -172,6 +182,13 @@ class CommunityFacade:
             device_id=record.miyoushe_device_id,
             device_fp=record.miyoushe_device_fp,
             last_signed_on=record.signed_on(),
+            # 熔断只对当天有效；隔天自动失效，避免旧的待验证标记一直挂着。
+            coin_blocked_on=(
+                record.coin_blocked_on
+                if record.coin_blocked_on == datetime.now(tz=_UTC8).strftime("%Y-%m-%d")
+                else ""
+            ),
+            game_switches=effective_switches(record.game_switches),
         )
 
     def accounts(self) -> tuple[CommunityAccount, ...]:
@@ -236,6 +253,15 @@ class CommunityFacade:
         self._store.upsert(record.with_signed_on(datetime.now(tz=_UTC8)))
         self._bump()
 
+    def mark_coin_blocked(self, account_uid: str, when: str) -> None:
+        """原子记录米游币当日熔断日期；账号不存在时报错而不是静默忽略。"""
+
+        outcome = self._store.update_coin_blocked(account_uid, when)
+        if outcome == "missing":
+            raise ValueError("账号不存在，无法保存米游币待验证状态")
+        if outcome == "saved":
+            self._bump()
+
     def create_account(self, name: str = "新账号") -> CommunityAccount:
         """新建一个空账号；uid 由插件生成，不再依赖宿主账号组。"""
 
@@ -255,11 +281,18 @@ class CommunityFacade:
         tokens: dict[str, str] | None = None,
         device_id: str | None = None,
         device_fp: str | None = None,
+        coin_blocked_on: str | None = None,
+        games: dict[str, bool] | None = None,
     ) -> CommunityAccount:
-        """改名、启停或改凭据；未提供的字段保持原值。
+        """改名、启停、改凭据或改各社区的游戏签到开关；未提供的字段保持原值。
 
         凭据传空串表示清除。字段名必须是平台注册表里的 `token_field`，否则
         直接报错——静默忽略会让页面以为保存成功，实际旧凭据还在用。
+        ``coin_blocked_on`` 传空串表示用户已确认完成人机验证，立即解除当日熔断；
+        传日期则用于测试或人工标记。
+
+        ``games`` 传完整或部分「平台:游戏」开关都行：已知键覆盖原值，未出现的
+        键保留原值；未知键报错，避免前端版本不一致时静默丢掉用户的选择。
         """
 
         record = self._store.get(account_uid)
@@ -274,6 +307,16 @@ class CommunityFacade:
             payload["miyoushe_device_id"] = str(device_id)
         if device_fp is not None:
             payload["miyoushe_device_fp"] = str(device_fp)
+        if coin_blocked_on is not None:
+            # 只保留日期部分；传空串表示用户已确认完成验证，立即解除熔断。
+            payload["coin_blocked_on"] = str(coin_blocked_on).strip()[:10]
+        if games is not None:
+            merged = {**record.game_switches, **normalise_switches(games)}
+            # 默认全部开启，因此只落盘关闭项；前端回传完整映射时，重新开启的游戏
+            # 会以 True 覆盖旧值，再从差异里移除，避免文件越存越像全量快照。
+            payload["game_switches"] = {
+                key: enabled for key, enabled in merged.items() if not enabled
+            }
         for field_name, value in (tokens or {}).items():
             if field_name not in TOKEN_FIELDS:
                 raise ValueError(f"未知凭据字段：{field_name}")
