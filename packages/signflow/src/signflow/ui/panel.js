@@ -133,9 +133,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const configuredAccounts = computed(() => accounts.value.filter(account => (account.configured || []).length).length);
       const resultSummary = computed(() => {
         const results = lastResult.value?.results || [];
-        const ok = results.filter(item => item.status === "成功" || item.status === "已签到" || item.status === "跳过").length;
+        const ok = results.filter(item => item.status === "成功" || item.status === "已签到").length;
+        const skipped = results.filter(item => item.status === "跳过").length;
         const pending = results.filter(item => item.status === "待验证").length;
-        return { total: results.length, ok, pending, failed: Math.max(0, results.length - ok - pending) };
+        return { total: results.length, ok, skipped, pending, failed: Math.max(0, results.length - ok - skipped - pending) };
       });
       const lastSignedLabel = computed(() => {
         const finishedAt = lastResult.value?.finishedAt;
@@ -938,13 +939,13 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         return h("div", { class: "sf-result-list" }, [...groups.entries()].map(([platform, items], groupIndex) => {
           const failed = items.filter(item => !["成功", "已签到", "跳过", "待验证"].includes(item.status)).length;
           const pending = items.filter(item => item.status === "待验证").length;
-          const hasSkip = items.some(item => item.status === "跳过");
+          const skipped = items.filter(item => item.status === "跳过").length;
           const summaryLabel = failed
             ? t(props.panel, "panel.result.groupFailed", "{count} 项失败").replace("{count}", String(failed))
             : pending
               ? t(props.panel, "panel.result.groupPending", "{count} 项待验证").replace("{count}", String(pending))
-              : hasSkip
-                ? t(props.panel, "panel.result.groupDone", "全部完成")
+              : skipped
+                ? t(props.panel, "panel.result.groupSkipped", "{count} 项跳过").replace("{count}", String(skipped))
                 : t(props.panel, "panel.result.groupOk", "全部成功");
           return h("article", { class: "sf-result-card", key: `${platform}-${groupIndex}` }, [
             h("div", { class: "sf-result-head" }, [
@@ -1544,6 +1545,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("div", { class: "sf-result-summary" }, [
               h("span", { class: "sf-summary-chip" }, `${t(props.panel, "panel.sign.total", "结果")} ${resultSummary.value.total}`),
               h("span", { class: "sf-summary-chip sf-summary-ok" }, `${t(props.panel, "panel.sign.ok", "成功")} ${resultSummary.value.ok}`),
+              resultSummary.value.skipped
+                ? h("span", { class: "sf-summary-chip sf-summary-skip" }, `${t(props.panel, "panel.sign.skipped", "跳过")} ${resultSummary.value.skipped}`)
+                : null,
               resultSummary.value.pending
                 ? h("span", { class: "sf-summary-chip sf-summary-warn" }, `${t(props.panel, "panel.sign.pending", "待验证")} ${resultSummary.value.pending}`)
                 : null,

@@ -497,6 +497,7 @@
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-ok { color: var(--sf-success); border-color: color-mix(in srgb, var(--sf-success) 24%, transparent); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-bad { color: var(--sf-danger); border-color: color-mix(in srgb, var(--sf-danger) 24%, transparent); }
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-warn { color: var(--sf-warning); border-color: color-mix(in srgb, var(--sf-warning) 24%, transparent); }
+.mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-summary-skip { color: var(--sf-muted); border-color: var(--sf-border); }
 
 /* ---------- Fields / table ---------- */
 .mas-plugin-root[data-plugin-id="signflow"] .signflow-panel .sf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 9px 12px; }

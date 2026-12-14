@@ -983,9 +983,9 @@ class SignRunOut(OutBase):
     """一轮签到结果。"""
 
     results: list[dict[str, object]] = Field(default_factory=list)
-    signed: int = 0
-    skipped: int = 0
-    failed: int = 0
+    signed: int = Field(default=0, description="本轮新签到成功的条目数")
+    skipped: int = Field(default=0, description="今日此前已签到的条目数")
+    failed: int = Field(default=0, description="失败条目数")
 
 
 class SignResultOut(OutBase):
@@ -1133,13 +1133,22 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
         return SignRunOut(code=500, status="error", message="社区签到失败")
 
     signed = sum(1 for item in results if item.get("status") == "成功")
-    skipped = sum(1 for item in results if item.get("status") == "已签到")
+    already_signed = sum(1 for item in results if item.get("status") == "已签到")
+    skipped = sum(1 for item in results if item.get("status") == "跳过")
+    pending = sum(1 for item in results if item.get("status") == "待验证")
     failed = sum(1 for item in results if item.get("status") == "失败")
+    # 跳过与待验证单列，和面板上的分档保持一致；否则弹窗里的数字加起来对不上总数。
+    parts = [f"成功 {signed}", f"已签到 {already_signed}"]
+    if skipped:
+        parts.append(f"跳过 {skipped}")
+    if pending:
+        parts.append(f"待验证 {pending}")
+    parts.append(f"失败 {failed}")
     return SignRunOut(
-        message=f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}",
+        message="签到完成：" + "，".join(parts),
         results=list(results),
         signed=signed,
-        skipped=skipped,
+        skipped=already_signed,
         failed=failed,
     )
 

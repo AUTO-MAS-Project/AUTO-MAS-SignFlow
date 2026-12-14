@@ -36,7 +36,12 @@ from signflow.games import (
 )
 from signflow.protocols import kuro, miyoushe, skland, taygedo
 from signflow.protocols.taygedo import _taygedo_community_ids_for_roles
-from signflow.providers import _skland_app_code, _taygedo_enabled_platforms
+from signflow.providers import (
+    SKLAND_PROVIDER,
+    _skland_app_code,
+    _taygedo_enabled_platforms,
+    run_provider,
+)
 from signflow.results import build_skland_sign_results
 
 
@@ -224,6 +229,102 @@ def test_skland_single_game_result_is_wrapped_for_normalisation() -> None:
     rows = build_skland_sign_results(raw, account_name="acc", account_uid="uid-1")
     assert [(row["status"], row["game"], row["reward"]) for row in rows] == [
         ("成功", "终末地", "100 玉"),
+    ]
+
+
+def _empty_skland_game() -> dict[str, object]:
+    """协议层查询成功、但该游戏一个角色都没有时返回的结构。"""
+
+    return {
+        "成功": [],
+        "重复": [],
+        "失败": [],
+        "总计": 0,
+        "奖励": {},
+        "失败原因": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("enabled", "game_name"),
+    [
+        (frozenset({"arknights"}), "明日方舟"),
+        (frozenset({"endfield"}), "终末地"),
+    ],
+)
+def test_skland_empty_role_list_is_skip_not_failure(
+    monkeypatch: Any, enabled: frozenset[str], game_name: str
+) -> None:
+    """只开 A、却只绑了 B：查询成功但空列表，必须是「跳过」而不是平台失败。
+
+    两个方向都要覆盖：开关指向哪个游戏，查询的就是哪个游戏，回来的是正常空
+    列表。平台汇总不能再补一条「未获取到可签到角色」。
+    """
+
+    app_code = next(iter(enabled))
+
+    async def fake_sign_in(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        return skland.wrap_single_game_result(app_code, _empty_skland_game())
+
+    monkeypatch.setattr(skland, "skland_sign_in", fake_sign_in)
+
+    run = asyncio.run(
+        run_provider(
+            SKLAND_PROVIDER,
+            "cred",
+            account_name="acc",
+            account_uid="uid-1",
+            enabled_games=enabled,
+        )
+    )
+
+    assert [(item["status"], item["game"]) for item in run.results] == [
+        ("跳过", game_name)
+    ]
+    assert "没有可签到的角色" in str(run.results[0]["reason"])
+
+
+def test_skland_query_error_is_not_turned_into_skip() -> None:
+    """真正的角色查询错误仍然是失败，不能被新的「跳过」吃掉。"""
+
+    raw = skland.wrap_single_game_result(
+        "arknights",
+        {
+            "成功": [],
+            "重复": [],
+            "失败": ["森空岛角色列表请求失败: HTTP 500"],
+            "总计": 0,
+            "奖励": {},
+            "失败原因": {},
+        },
+    )
+
+    rows = build_skland_sign_results(raw, account_name="acc", account_uid="uid-1")
+
+    assert [(row["status"], row["game"]) for row in rows] == [("失败", "明日方舟")]
+    assert "HTTP 500" in str(rows[0]["reason"])
+
+
+def test_skland_all_mode_skips_only_the_game_without_roles() -> None:
+    """all 模式下空的那个游戏单列「跳过」，另一侧的正常结果不受影响。"""
+
+    raw = {
+        "arknights": {
+            "成功": ["a/方舟(1)"],
+            "重复": [],
+            "失败": [],
+            "总计": 1,
+            "奖励": {"a/方舟(1)": "300 玉"},
+            "失败原因": {},
+        },
+        "endfield": _empty_skland_game(),
+    }
+
+    rows = build_skland_sign_results(raw, account_name="acc", account_uid="uid-1")
+
+    assert [(row["status"], row["game"]) for row in rows] == [
+        ("成功", "明日方舟"),
+        ("跳过", "终末地"),
     ]
 
 
