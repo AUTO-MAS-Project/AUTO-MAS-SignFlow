@@ -800,6 +800,9 @@ async def _run_taygedo(
                     action_uid,
                     action_device_id,
                     proxy=proxy,
+                    # 角色发现的入口就按本轮开启项收敛，关闭的游戏不发请求、
+                    # 也不会因为查询失败把「角色接口未查全」带给汇总。
+                    game_ids=_enabled_game_ids(active_game_ids),
                 )
             except Exception as exc:
                 role_failure_reason = _log_taygedo_exception(
@@ -1137,6 +1140,18 @@ def _taygedo_actions_need_refresh(
     return any(_taygedo_reason_is_auth_failure(reason) for _status, reason in entries)
 
 
+def _enabled_game_ids(enabled_games: frozenset[str] | None) -> tuple[str, ...] | None:
+    """把开关翻成按协议顺序排列的游戏 ID；`None` 表示不过滤。
+
+    角色发现必须在入口就按本轮开启项收敛：等签到时才筛，关闭游戏的查询失败
+    已经被写进 `lookup_complete`，照样会拖出一条「部分角色接口获取失败」。
+    """
+
+    if enabled_games is None:
+        return None
+    return tuple(game_id for game_id in TAYGEDO_GAME_IDS if game_id in enabled_games)
+
+
 async def _sign_taygedo_games(
     access_token: str,
     uid: str,
@@ -1157,13 +1172,7 @@ async def _sign_taygedo_games(
             device_id,
             proxy=proxy,
             # 只查打开的游戏：关掉的游戏不发角色请求，也不参与「是否查全」。
-            game_ids=(
-                None
-                if enabled_games is None
-                else tuple(
-                    game_id for game_id in TAYGEDO_GAME_IDS if game_id in enabled_games
-                )
-            ),
+            game_ids=_enabled_game_ids(enabled_games),
         )
     elif lookup_complete is None:
         lookup_complete = True
@@ -1188,8 +1197,18 @@ async def _sign_taygedo_games(
             ]
     if not roles:
         if lookup_complete:
-            logger.info("塔吉多未绑定应用内游戏，跳过游戏日常任务")
-            return []
+            # 查询全部成功却没有可签角色：未绑定，或绑定的游戏已关闭。
+            logger.info("塔吉多没有可签到的应用内游戏角色，跳过")
+            return [
+                {
+                    "account": f"{account}/应用内游戏",
+                    "game": "应用内游戏",
+                    "platform": "塔吉多",
+                    "status": "跳过",
+                    "reward": "",
+                    "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
+                }
+            ]
         logger.warning("塔吉多游戏角色接口未完成，应用内游戏日常任务跳过")
         return [
             {

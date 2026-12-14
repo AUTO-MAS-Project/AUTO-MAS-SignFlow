@@ -34,7 +34,7 @@ from signflow.games import (
     is_game_enabled,
     normalise_switches,
 )
-from signflow.protocols import kuro, miyoushe, skland
+from signflow.protocols import kuro, miyoushe, skland, taygedo
 from signflow.protocols.taygedo import _taygedo_community_ids_for_roles
 from signflow.providers import _skland_app_code, _taygedo_enabled_platforms
 from signflow.results import build_skland_sign_results
@@ -123,18 +123,14 @@ def test_kuro_empty_token_only_reports_enabled_games() -> None:
     assert asyncio.run(kuro.kuro_sign_in("", enabled_games=frozenset())) == []
 
 
-def test_kuro_reports_skip_when_bound_games_are_disabled(
-    monkeypatch: Any,
-) -> None:
-    """绑定角色都属于关闭的游戏时给「跳过」，不能算成没有可签到角色。"""
+def test_kuro_reports_skip_when_no_signable_role(monkeypatch: Any) -> None:
+    """查询成功但没有可签角色（未绑定或该游戏已关闭）时给「跳过」。"""
 
     async def fake_user_info(*_args: Any, **_kwargs: Any) -> dict[str, str]:
         return {"userId": "user-1", "nickName": "nick"}
 
     async def fake_role_list(*_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
-        return [
-            {"gameId": "2", "serverId": "1", "roleId": "role-1", "roleName": "角色"}
-        ]
+        return []
 
     monkeypatch.setattr(kuro, "_get_user_info", fake_user_info)
     monkeypatch.setattr(kuro, "_get_role_list", fake_role_list)
@@ -144,6 +140,27 @@ def test_kuro_reports_skip_when_bound_games_are_disabled(
     )
 
     assert [(item["status"], item["game"]) for item in results] == [("跳过", "库街区")]
+    assert "没有可签到的角色" in str(results[0]["reason"])
+
+
+def test_kuro_query_error_still_reports_failure(monkeypatch: Any) -> None:
+    """真正的角色查询错误仍然报失败，不能被「跳过」吃掉。"""
+
+    async def fake_user_info(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"userId": "user-1", "nickName": "nick"}
+
+    async def fake_role_list(*_args: Any, **_kwargs: Any) -> list[dict[str, str]]:
+        return [{"gameId": "3", "_queryError": "接口超时"}]
+
+    monkeypatch.setattr(kuro, "_get_user_info", fake_user_info)
+    monkeypatch.setattr(kuro, "_get_role_list", fake_role_list)
+
+    results = asyncio.run(
+        kuro.kuro_sign_in("token-value", enabled_games=frozenset({"3"}))
+    )
+
+    assert [(item["status"], item["game"]) for item in results] == [("失败", "鸣潮")]
+    assert "接口超时" in str(results[0]["reason"])
 
 
 def test_miyoushe_reports_skip_when_bound_games_are_disabled(
@@ -238,3 +255,57 @@ def test_taygedo_community_filter_uses_role_game_ids() -> None:
     assert _taygedo_community_ids_for_roles(
         roles, enabled_games=frozenset({"1289"})
     ) == ("2",)
+
+
+class _FakeTaygedoResponse:
+    status_code = 200
+
+    def __init__(self, payload: dict[str, object]) -> None:
+        self._payload = payload
+
+    def json(self) -> dict[str, object]:
+        return self._payload
+
+
+class _FakeTaygedoClient:
+    """记录角色查询用到的 gameId，用来确认没有把关闭的游戏塞回去。"""
+
+    def __init__(self) -> None:
+        self.queried: list[str] = []
+
+    async def __aenter__(self) -> _FakeTaygedoClient:
+        return self
+
+    async def __aexit__(self, *_args: Any) -> bool:
+        return False
+
+    async def get(self, url: str, **kwargs: Any) -> _FakeTaygedoResponse:
+        params = kwargs.get("params") or {}
+        if url == taygedo.GAME_ROLES_URL:
+            self.queried.append(str(params.get("gameId") or ""))
+        return _FakeTaygedoResponse({"code": 0, "data": []})
+
+
+def test_taygedo_role_discovery_only_queries_enabled_games(
+    monkeypatch: Any,
+) -> None:
+    """角色发现在入口就按开启项收敛：关闭的游戏不发请求、不参与「是否查全」。"""
+
+    client = _FakeTaygedoClient()
+    monkeypatch.setattr(taygedo, "create_community_client", lambda **_kwargs: client)
+
+    roles, complete = asyncio.run(
+        taygedo._get_taygedo_game_roles_with_status(
+            "token", "uid-1", "device-id", proxy=None, game_ids=("1256",)
+        )
+    )
+
+    assert roles == []
+    assert complete is True
+    assert client.queried == ["1256"]
+
+
+def test_taygedo_enabled_game_ids_follow_switches() -> None:
+    assert taygedo._enabled_game_ids(None) is None
+    assert taygedo._enabled_game_ids(frozenset({"1289"})) == ("1289",)
+    assert taygedo._enabled_game_ids(frozenset({"cloud"})) == ()

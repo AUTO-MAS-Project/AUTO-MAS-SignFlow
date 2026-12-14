@@ -497,20 +497,21 @@ async def kuro_sign_in(
             and str(role.get("gameId", "")) in active_game_ids
         ]
         if not signable_roles:
-            if any(not role.get("_queryError") for role in roles):
-                # 绑定的角色都属于已关闭的游戏：关闭的渠道不该算失败。
-                results.append(
-                    {
-                        "account": f"{nick_name}/库街区",
-                        "game": "库街区",
-                        "platform": "库街区",
-                        "status": "跳过",
-                        "reward": "",
-                        "reason": "已关闭全部已绑定游戏的签到",
-                    }
-                )
+            if query_failures:
+                # 真正的查询错误已经写成失败行，原样返回。
                 return results
-            logger.warning("未找到库街区绑定的游戏角色")
+            # 查询全部成功却没有可签角色：未绑定，或绑定的游戏已关闭。
+            logger.info("库街区没有可签到的角色，跳过")
+            results.append(
+                {
+                    "account": f"{nick_name}/库街区",
+                    "game": "库街区",
+                    "platform": "库街区",
+                    "status": "跳过",
+                    "reward": "",
+                    "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
+                }
+            )
             return results
 
         # 逐游戏执行签到；账号级库洛币打卡在收尾合并，不新增重复结果。
