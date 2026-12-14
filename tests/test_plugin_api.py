@@ -201,6 +201,19 @@ def test_sign_run_message_hides_empty_categories(monkeypatch):
     assert result.message == "签到完成：成功 1，已签到 0，失败 1"
 
 
+def test_sign_run_message_counts_non_standard_status_as_failure(monkeypatch):
+    """风控等非标准状态要归到失败，否则弹窗数字加起来对不上总数。"""
+
+    _patch_services(
+        monkeypatch,
+        _SignServices([{"status": "成功"}, {"status": "风控"}]),
+    )
+
+    result = asyncio.run(run_sign_in(SignRunIn()))
+
+    assert result.message == "签到完成：成功 1，已签到 0，失败 1"
+
+
 def test_plugin_page_serves_the_bundled_ui():
     """整页随 wheel 分发，宿主删掉原页面后只需挂一个 iframe。"""
 

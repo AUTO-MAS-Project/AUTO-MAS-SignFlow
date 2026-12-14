@@ -146,6 +146,7 @@ def test_kuro_reports_skip_when_no_signable_role(monkeypatch: Any) -> None:
 
     assert [(item["status"], item["game"]) for item in results] == [("跳过", "库街区")]
     assert "没有可签到的角色" in str(results[0]["reason"])
+    assert results[0]["_no_roles"] is True
 
 
 def test_kuro_query_error_still_reports_failure(monkeypatch: Any) -> None:
@@ -282,6 +283,8 @@ def test_skland_empty_role_list_is_skip_not_failure(
         ("跳过", game_name)
     ]
     assert "没有可签到的角色" in str(run.results[0]["reason"])
+    # 归一化与平台归集都要保住这个标记，完成判据才认得出「确认无角色」。
+    assert run.results[0]["_no_roles"] is True
 
 
 def test_skland_query_error_is_not_turned_into_skip() -> None:

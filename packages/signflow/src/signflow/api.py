@@ -1136,7 +1136,9 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
     already_signed = sum(1 for item in results if item.get("status") == "已签到")
     skipped = sum(1 for item in results if item.get("status") == "跳过")
     pending = sum(1 for item in results if item.get("status") == "待验证")
-    failed = sum(1 for item in results if item.get("status") == "失败")
+    # 「失败」取剩余量：风控等非标准状态在面板上本来就按失败展示，这里跟着走，
+    # 才能保证弹窗里的分档加起来等于结果总数。
+    failed = max(0, len(results) - signed - already_signed - skipped - pending)
     # 跳过与待验证单列，和面板上的分档保持一致；否则弹窗里的数字加起来对不上总数。
     parts = [f"成功 {signed}", f"已签到 {already_signed}"]
     if skipped:

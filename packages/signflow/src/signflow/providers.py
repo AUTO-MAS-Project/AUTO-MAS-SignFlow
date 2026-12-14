@@ -482,6 +482,9 @@ def _normalize_result(item: object, account_name: str) -> dict[str, object]:
     # 可选任务（如米游币）失败不能拉低游戏签到的完成判据，宿主靠这个标记区分。
     if raw.get("_optional"):
         result["_optional"] = True
+    # 「查询成功但没有可签角色」的跳过：不算签到成功，也不否决同平台的其它结果。
+    if raw.get("_no_roles"):
+        result["_no_roles"] = True
     return result
 
 

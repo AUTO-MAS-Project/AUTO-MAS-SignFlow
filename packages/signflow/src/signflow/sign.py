@@ -61,13 +61,35 @@ def is_sign_completed(item: dict[str, object]) -> bool:
 
     米游币等可选阶段失败时仍带 ``_optional``，只用于展示，不能阻塞
     同平台已经成功的游戏签到。
+
+    「查询成功但没有可签角色」的跳过带 ``_no_roles``：它本身没有奖励，也不能
+    单独把平台算成已签到（见 `all_enabled_platforms_signed`），但同平台已经有
+    成功项时不该再否决那一轮。
     """
 
     if bool(item.get("_optional")):
         return True
-    if str(item.get("status") or "").strip() in SIGN_SUCCESS_STATUSES:
+    status = str(item.get("status") or "").strip()
+    if status in SIGN_SUCCESS_STATUSES:
+        return True
+    if status == "跳过" and bool(item.get("_no_roles")):
         return True
     return bool(item.get("_completed"))
+
+
+def _is_real_sign(item: dict[str, object]) -> bool:
+    """有没有真正签到：成功/已签到或协议明确标了 ``_completed``。
+
+    米游币这类可选阶段与「没有可签角色」的跳过都不算，避免整平台只有跳过时
+    被误记成当天已签到。
+    """
+
+    if bool(item.get("_optional")):
+        return False
+    status = str(item.get("status") or "").strip()
+    if status in SIGN_SUCCESS_STATUSES:
+        return True
+    return status != "跳过" and bool(item.get("_completed"))
 
 
 def get_community_sign_providers() -> tuple[SignProvider, ...]:
@@ -105,7 +127,8 @@ def all_enabled_platforms_signed(
 ) -> bool:
     """判断某账号本轮启用过的平台是否全部签到完成。
 
-    成功判据只认本模块的 `is_sign_completed`，不在调用点另立一套。
+    成功判据只认本模块的 `is_sign_completed`，不在调用点另立一套；平台还要至少
+    有一条真正的签到结果，否则「整平台跳过」（例如没有可签角色）会被当成已签到。
     """
 
     if not enabled_platforms:
@@ -117,7 +140,11 @@ def all_enabled_platforms_signed(
             if result.get("account_uid") == account_uid
             and result.get("platform") == platform
         ]
-        if not matched or not all(is_sign_completed(result) for result in matched):
+        if not matched:
+            return False
+        if not any(_is_real_sign(result) for result in matched):
+            return False
+        if not all(is_sign_completed(result) for result in matched):
             return False
     return True
 

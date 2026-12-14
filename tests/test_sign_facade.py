@@ -326,6 +326,63 @@ def test_forced_run_marks_signed_only_when_all_platforms_done(
     assert community.marked == []
 
 
+def test_forced_run_marks_signed_when_no_roles_skip_accompanies_success(
+    monkeypatch: Any,
+) -> None:
+    """只绑方舟、两项都开：终末地确认无角色，不该让强制重签漏记今日完成。"""
+
+    community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
+    _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/方舟(1)",
+                        "account_uid": "uid-1",
+                        "game": "明日方舟",
+                        "platform": "森空岛",
+                        "status": "成功",
+                        "reason": "",
+                    },
+                    {
+                        "account": "主号/终末地",
+                        "account_uid": "uid-1",
+                        "game": "终末地",
+                        "platform": "森空岛",
+                        "status": "跳过",
+                        "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
+                        "_no_roles": True,
+                    },
+                ],
+                platforms=("森空岛",),
+            )
+        },
+    )
+
+    asyncio.run(SignFacade(community).run(force=True))
+
+    assert community.marked == ["uid-1"]
+
+
+def test_all_skips_are_not_counted_as_signed() -> None:
+    """整平台都是「跳过」时没有真正签到，不能记成当天已完成。"""
+
+    results: list[dict[str, object]] = [
+        {
+            "account_uid": "uid-1",
+            "platform": "森空岛",
+            "status": "跳过",
+            "_no_roles": True,
+        }
+    ]
+
+    assert not all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["森空岛"]
+    )
+
+
 def test_no_configured_credential_yields_no_results(monkeypatch: Any) -> None:
     """账号存在但一个凭据都没填时直接跳过，不产生占位结果。"""
 
