@@ -39,11 +39,13 @@ import httpx
 from auto_mas_core.host.core import Config
 from auto_mas_core.host.utils import format_exception_reason, get_logger
 
+from .games import GAME_CATALOG, GameOption
 from .results import build_skland_sign_results
 
 logger = get_logger("游戏社区签到")
 
 CredentialUpdateCallback = Callable[[str, str], Awaitable[None]]
+CoinBlockedCallback = Callable[[str], Awaitable[None]]
 PlatformResolver = Callable[[str], tuple[str, ...]]
 ErrorGameResolver = Callable[[str], str]
 ProviderRunner = Callable[..., Awaitable["ProviderRun"]]
@@ -54,10 +56,15 @@ TAYGEDO_CLOUD_PLATFORM = "云异环"
 
 @dataclass
 class ProviderRun:
-    """一个平台提供商的单次执行结果。"""
+    """一个平台提供商的单次执行结果。
+
+    ``platforms`` 是本轮**实际尝试**的渠道：账号把某个渠道的游戏全关掉后，这里
+    不该再出现它，否则结果归集会为关闭的渠道补一条「没有可签到角色」的失败。
+    `None` 表示执行器没有判断能力，交给调用方按凭据推断（`resolve_platforms`）。
+    """
 
     results: list[dict[str, object]] = field(default_factory=list)
-    platforms: tuple[str, ...] = ()
+    platforms: tuple[str, ...] | None = None
     credential_updates: dict[str, str] = field(default_factory=dict)
 
 
@@ -72,6 +79,7 @@ class SignProvider:
     runner: ProviderRunner
     resolve_platforms: PlatformResolver
     error_game: ErrorGameResolver
+    games: tuple[GameOption, ...] = ()
 
 
 def is_credential_configured(raw_token: object) -> bool:
@@ -105,13 +113,74 @@ async def _capture(
 # ---------------------------------------------------------------------------
 
 
+def _skland_app_code(enabled_games: frozenset[str] | None) -> str:
+    """森空岛协议只接受单游戏或 all，这里把开关集合翻成对应模式。"""
+
+    selected = (
+        enabled_games
+        if enabled_games is not None
+        else frozenset(game.id for game in GAME_CATALOG["skland"])
+    )
+    if {"arknights", "endfield"}.issubset(selected):
+        return "all"
+    if "endfield" in selected:
+        return "endfield"
+    if "arknights" in selected:
+        return "arknights"
+    raise ValueError("森空岛没有启用任何游戏")
+
+
+def _skipped_platform_result(
+    *,
+    account_name: str,
+    game: str,
+    platform: str,
+    reason: str,
+) -> dict[str, object]:
+    """游戏全部关闭时的占位结果。
+
+    关闭的渠道绝不能补成「未获取到可签到角色」：用户主动关掉的东西不该出现在
+    失败里，否则每天都会收到一条假失败。
+    """
+
+    return {
+        "account": f"{account_name}/{game}",
+        "game": game,
+        "platform": platform,
+        "status": "跳过",
+        "reward": "",
+        "reason": reason,
+    }
+
+
 async def _run_skland_provider(
     token: str,
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None,
+    *,
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     from .protocols import skland
+
+    selected = (
+        enabled_games
+        if enabled_games is not None
+        else frozenset(game.id for game in GAME_CATALOG["skland"])
+    )
+    if not selected:
+        return ProviderRun(
+            results=[
+                _skipped_platform_result(
+                    account_name=account_name,
+                    game="森空岛",
+                    platform="森空岛",
+                    reason="已关闭全部游戏的签到",
+                )
+            ],
+            platforms=("森空岛",),
+        )
+    app_code = _skland_app_code(selected)
 
     updates: dict[str, str] = {}
 
@@ -120,7 +189,7 @@ async def _run_skland_provider(
 
     raw_result = await skland.skland_sign_in(
         token,
-        app_code="all",
+        app_code=app_code,
         proxy=getattr(Config, "proxy", None),
         on_credential_update=capture,
     )
@@ -140,6 +209,11 @@ async def _run_miyoushe_provider(
     on_credential_update: CredentialUpdateCallback | None,
     *,
     coin_enabled: bool = False,
+    coin_blocked_on: str = "",
+    on_coin_blocked: CoinBlockedCallback | None = None,
+    device_id: str = "",
+    device_fp: str = "",
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     from .protocols import miyoushe
 
@@ -157,6 +231,11 @@ async def _run_miyoushe_provider(
         account_uid=account_uid,
         on_credential_update=capture,
         coin_enabled=coin_enabled,
+        coin_blocked_on=coin_blocked_on,
+        on_coin_blocked=on_coin_blocked,
+        device_id=device_id,
+        device_fp=device_fp,
+        enabled_games=enabled_games,
     )
     updates.setdefault("MiyousheToken", updated_token)
     return ProviderRun(
@@ -169,8 +248,23 @@ async def _run_cloud_genshin_provider(
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None,
+    *,
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     from .protocols import cloud_genshin
+
+    if enabled_games is not None and "genshin" not in enabled_games:
+        return ProviderRun(
+            results=[
+                _skipped_platform_result(
+                    account_name=account_name,
+                    game="云原神",
+                    platform="米游社",
+                    reason="已关闭云原神的签到",
+                )
+            ],
+            platforms=("米游社",),
+        )
 
     results = await cloud_genshin.cloud_genshin_sign_in(
         token, account_name=account_name, account_uid=account_uid
@@ -183,10 +277,12 @@ async def _run_kuro_provider(
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None,
+    *,
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     from .protocols import kuro
 
-    results = await kuro.kuro_sign_in(token)
+    results = await kuro.kuro_sign_in(token, enabled_games=enabled_games)
     return ProviderRun(results=list(results), platforms=("库街区",))
 
 
@@ -195,6 +291,8 @@ async def _run_taygedo_provider(
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None,
+    *,
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     from .protocols import taygedo
 
@@ -211,6 +309,7 @@ async def _run_taygedo_provider(
         token,
         proxy=getattr(Config, "proxy", None),
         on_credential_update=capture,
+        enabled_games=enabled_games,
     )
     # 平台实现可能自己刷新了运行时凭据却没走回调，收尾兜底一次，失败重试仍能用。
     final_token = taygedo.serialize_taygedo_credential(runtime_credential)
@@ -218,7 +317,7 @@ async def _run_taygedo_provider(
         updates["TaygedoToken"] = final_token
     return ProviderRun(
         results=list(community_results),
-        platforms=(),
+        platforms=_taygedo_enabled_platforms(token, enabled_games),
         credential_updates=updates,
     )
 
@@ -258,6 +357,33 @@ def _taygedo_error_game(raw_token: str) -> str:
     return " / ".join(_resolve_taygedo_platforms(raw_token))
 
 
+def _taygedo_enabled_platforms(
+    raw_token: str,
+    enabled_games: frozenset[str] | None,
+) -> tuple[str, ...]:
+    """按账号开关与凭据判断本轮实际执行的渠道。
+
+    塔吉多社区与云异环共用一份凭据，但开关是分开的：只关云异环时仍然只该报
+    社区结果，只开云异环时也不该给社区补「没有可签到角色」。
+    """
+
+    from .protocols import taygedo
+
+    configured = _resolve_taygedo_platforms(raw_token)
+    game_ids: set[str] = set(taygedo.TAYGEDO_GAME_IDS)
+    if enabled_games is not None:
+        game_ids &= set(enabled_games)
+    cloud_enabled = enabled_games is None or "cloud" in enabled_games
+    return tuple(
+        platform
+        for platform, active in (
+            (TAYGEDO_PLATFORM, bool(game_ids)),
+            (TAYGEDO_CLOUD_PLATFORM, cloud_enabled),
+        )
+        if active and platform in configured
+    )
+
+
 def _single_platform(platform: str) -> PlatformResolver:
     return lambda raw_token: (platform,)
 
@@ -274,6 +400,7 @@ SKLAND_PROVIDER = SignProvider(
     runner=_run_skland_provider,
     resolve_platforms=_single_platform("森空岛"),
     error_game=_platform_error_game("森空岛"),
+    games=GAME_CATALOG["skland"],
 )
 MIYOUSHE_PROVIDER = SignProvider(
     platform_id="miyoushe",
@@ -283,6 +410,7 @@ MIYOUSHE_PROVIDER = SignProvider(
     runner=_run_miyoushe_provider,
     resolve_platforms=_single_platform("米游社"),
     error_game=_platform_error_game("米游社"),
+    games=GAME_CATALOG["miyoushe"],
 )
 CLOUD_GENSHIN_PROVIDER = SignProvider(
     platform_id="cloud_genshin",
@@ -292,6 +420,7 @@ CLOUD_GENSHIN_PROVIDER = SignProvider(
     runner=_run_cloud_genshin_provider,
     resolve_platforms=_single_platform("米游社"),
     error_game=_platform_error_game("米游社"),
+    games=GAME_CATALOG["cloud_genshin"],
 )
 KURO_PROVIDER = SignProvider(
     platform_id="kuro",
@@ -301,6 +430,7 @@ KURO_PROVIDER = SignProvider(
     runner=_run_kuro_provider,
     resolve_platforms=_single_platform("库街区"),
     error_game=_platform_error_game("库街区"),
+    games=GAME_CATALOG["kuro"],
 )
 TAYGEDO_PROVIDER = SignProvider(
     platform_id="taygedo",
@@ -310,6 +440,7 @@ TAYGEDO_PROVIDER = SignProvider(
     runner=_run_taygedo_provider,
     resolve_platforms=_resolve_taygedo_platforms,
     error_game=_taygedo_error_game,
+    games=GAME_CATALOG["taygedo"],
 )
 
 PROVIDERS: tuple[SignProvider, ...] = (
@@ -323,11 +454,11 @@ PROVIDERS_BY_TOKEN_FIELD = {provider.token_field: provider for provider in PROVI
 
 
 def _empty_platform_result(
-    provider: SignProvider, account_name: str, platform: str
+    provider: SignProvider, account_name: str, account_uid: str, platform: str
 ) -> dict[str, object]:
     return {
         "account": account_name,
-        "account_uid": "",
+        "account_uid": account_uid,
         "game": "",
         "platform": platform,
         "status": "失败",
@@ -337,11 +468,19 @@ def _empty_platform_result(
     }
 
 
-def _normalize_result(item: object, account_name: str) -> dict[str, object]:
+def _normalize_result(
+    item: object, account_name: str, account_uid: str
+) -> dict[str, object]:
+    """把协议原始结果翻译成统一字段。
+
+    ``account_uid`` 必须落到每一条结果上：完成判据按账号过滤，协议实现只认识别名/
+    昵称，没带 uid 的行会被当成别的账号而漏掉，强制重签就会漏记当天完成。
+    """
+
     raw = dict(item) if isinstance(item, dict) else {}
     result = {
         "account": str(raw.get("account") or account_name),
-        "account_uid": str(raw.get("account_uid") or ""),
+        "account_uid": str(raw.get("account_uid") or account_uid),
         "game": str(raw.get("game") or ""),
         "platform": str(raw.get("platform") or ""),
         "status": str(raw.get("status") or "失败"),
@@ -357,14 +496,19 @@ def _normalize_result(item: object, account_name: str) -> dict[str, object]:
 def _decorate_provider_run(
     provider: SignProvider,
     account_name: str,
+    account_uid: str,
     run: ProviderRun,
     platforms: tuple[str, ...],
 ) -> list[dict[str, object]]:
-    results = [_normalize_result(item, account_name) for item in run.results]
+    results = [
+        _normalize_result(item, account_name, account_uid) for item in run.results
+    ]
     covered = {str(item.get("platform") or "") for item in results}
     for platform in platforms:
         if platform and platform not in covered:
-            results.append(_empty_platform_result(provider, account_name, platform))
+            results.append(
+                _empty_platform_result(provider, account_name, account_uid, platform)
+            )
     return results
 
 
@@ -425,6 +569,11 @@ async def run_provider(
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None = None,
     coin_enabled: bool = False,
+    coin_blocked_on: str = "",
+    on_coin_blocked: CoinBlockedCallback | None = None,
+    device_id: str = "",
+    device_fp: str = "",
+    enabled_games: frozenset[str] | None = None,
 ) -> ProviderRun:
     """执行一个平台的签到，把平台异常翻成结果，不让一条失败带垮整轮。"""
 
@@ -433,22 +582,22 @@ async def run_provider(
     except Exception:
         resolved = _fallback_platform(provider) or None
 
+    runner_kwargs: dict[str, object] = {"enabled_games": enabled_games}
+    if provider.platform_id == MIYOUSHE_PROVIDER.platform_id:
+        runner_kwargs["coin_enabled"] = coin_enabled
+        runner_kwargs["coin_blocked_on"] = coin_blocked_on
+        runner_kwargs["on_coin_blocked"] = on_coin_blocked
+        runner_kwargs["device_id"] = device_id
+        runner_kwargs["device_fp"] = device_fp
+
     try:
-        if provider.platform_id == MIYOUSHE_PROVIDER.platform_id:
-            run = await provider.runner(
-                token,
-                account_name,
-                account_uid,
-                on_credential_update,
-                coin_enabled=coin_enabled,
-            )
-        else:
-            run = await provider.runner(
-                token,
-                account_name,
-                account_uid,
-                on_credential_update,
-            )
+        run = await provider.runner(
+            token,
+            account_name,
+            account_uid,
+            on_credential_update,
+            **runner_kwargs,
+        )
     except Exception as error:
         expected = _is_expected_provider_exception(error)
         reason = format_exception_reason(
@@ -469,9 +618,17 @@ async def run_provider(
             platforms=resolved or _fallback_platform(provider),
         )
 
-    platforms = run.platforms or resolved or _fallback_platform(provider)
+    # 执行器能判断本轮实际跑哪些渠道时以它为准（例如塔吉多按游戏开关拆社区与云异环）；
+    # 返回 None 才按凭据推断，避免给关掉的渠道补一条「没有可签到角色」。
+    platforms = (
+        run.platforms
+        if run.platforms is not None
+        else (resolved or _fallback_platform(provider))
+    )
     return ProviderRun(
-        results=_decorate_provider_run(provider, account_name, run, platforms),
+        results=_decorate_provider_run(
+            provider, account_name, account_uid, run, platforms
+        ),
         platforms=platforms,
         credential_updates=run.credential_updates,
     )

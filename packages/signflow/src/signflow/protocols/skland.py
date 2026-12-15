@@ -1168,6 +1168,21 @@ async def finalize_skland_qr_login(
     )
 
 
+def wrap_single_game_result(
+    app_code: str,
+    result: dict[str, object],
+) -> dict[str, object]:
+    """把单游戏模式的平铺结果包成按游戏键组织的结构。
+
+    `all` 模式返回 `{"arknights": ..., "endfield": ...}`，结果归一化只认这种
+    结构；只签一个游戏时协议侧返回的是 `{"成功": [...], ...}` 平铺结果，直接
+    交给 `build_skland_sign_results` 会被判成「未返回可识别的签到结果」。
+    """
+
+    key = "endfield" if app_code == "endfield" else "arknights"
+    return {key: result}
+
+
 async def skland_sign_in(
     token: str,
     app_code: str = "arknights",
@@ -1492,8 +1507,12 @@ async def _run_skland_sign_in(
                 ef = {"成功": [], "重复": [], "失败": [reason], "总计": 0}
             return {"arknights": ar, "endfield": ef}
         if app_code == "endfield":
-            return await sign_for_endfield(cred, sign_token)
-        return await sign_for_arknights(cred, sign_token)
+            return wrap_single_game_result(
+                "endfield", await sign_for_endfield(cred, sign_token)
+            )
+        return wrap_single_game_result(
+            "arknights", await sign_for_arknights(cred, sign_token)
+        )
 
     try:
         credential = parse_skland_credential(token)

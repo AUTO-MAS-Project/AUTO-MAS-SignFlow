@@ -49,7 +49,7 @@ class SignFields(ConfigGroup):
     )
     MiyousheCoin: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
         default=True,
-        description="签到米游币（米游社每日任务）；设置页已移除开关，固定启用",
+        description="签到米游币（仅讨论区签到）；设置页已移除开关，固定启用",
     )
     RunOnStartup: bool = Field(
         default=False,

@@ -35,17 +35,27 @@ from typing import Any
 import pytest
 import signflow.sign as sign_module
 from auto_mas_core.host.utils import UTC8
+from signflow.games import GameOption
 from signflow.sign import SignFacade, all_enabled_platforms_signed
 
 TODAY = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
 
 
 class _FakeProvider:
-    """签到注册表条目里签到侧真正会用到的那两个字段。"""
+    """签到注册表条目里签到侧真正会用到的那几个字段。"""
 
-    def __init__(self, token_field: str, log_name: str) -> None:
+    def __init__(
+        self,
+        token_field: str,
+        log_name: str,
+        *,
+        platform_id: str | None = None,
+        games: tuple[object, ...] = (),
+    ) -> None:
         self.token_field = token_field
         self.log_name = log_name
+        self.platform_id = platform_id or token_field
+        self.games = games
 
 
 class _FakeRun:
@@ -74,12 +84,20 @@ class _FakeAccount:
         enabled: bool = True,
         tokens: dict[str, str] | None = None,
         last_signed_on: str = "",
+        game_switches: dict[str, bool] | None = None,
+        device_id: str = "",
+        device_fp: str = "",
+        coin_blocked_on: str = "",
     ) -> None:
         self.uid = uid
         self.name = name
         self.enabled = enabled
         self.tokens = dict(tokens or {})
         self.last_signed_on = last_signed_on
+        self.game_switches = dict(game_switches or {})
+        self.device_id = device_id
+        self.device_fp = device_fp
+        self.coin_blocked_on = coin_blocked_on
 
 
 class _FakeCommunity:
@@ -120,7 +138,7 @@ def _install(
 ) -> list[tuple[str, str]]:
     """把门面依赖的注册表与执行器换成假实现，返回 provider 调用记录。"""
 
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, frozenset[str] | None]] = []
 
     async def fake_run(
         provider: _FakeProvider,
@@ -131,8 +149,13 @@ def _install(
         on_credential_update: Any = None,
         on_platforms_resolved: Any = None,
         coin_enabled: bool = False,
+        coin_blocked_on: str = "",
+        on_coin_blocked: Any = None,
+        device_id: str = "",
+        device_fp: str = "",
+        enabled_games: frozenset[str] | None = None,
     ) -> _FakeRun:
-        calls.append((provider.token_field, token))
+        calls.append((provider.token_field, token, enabled_games))
         run = runs[provider.token_field]
         if on_platforms_resolved is not None:
             await on_platforms_resolved(run.platforms)
@@ -186,7 +209,7 @@ def test_skips_account_signed_today_unless_forced(monkeypatch: Any) -> None:
     assert calls == []
 
     asyncio.run(SignFacade(community).run(force=True))
-    assert calls == [("SklandToken", "t")]
+    assert calls == [("SklandToken", "t", None)]
 
 
 def test_cloud_genshin_reuses_miyoushe_cookie(monkeypatch: Any) -> None:
@@ -211,7 +234,7 @@ def test_cloud_genshin_reuses_miyoushe_cookie(monkeypatch: Any) -> None:
     asyncio.run(SignFacade(community).run())
 
     # 云原神拿到的必须是米游社 Cookie 原文，而不是空串。
-    assert ("CloudGenshinToken", cookie) in calls
+    assert any(call[:2] == ("CloudGenshinToken", cookie) for call in calls)
 
 
 def test_credential_save_failure_becomes_visible_result(monkeypatch: Any) -> None:
@@ -303,6 +326,97 @@ def test_forced_run_marks_signed_only_when_all_platforms_done(
     assert community.marked == []
 
 
+def test_forced_run_marks_signed_when_no_roles_skip_accompanies_success(
+    monkeypatch: Any,
+) -> None:
+    """只绑方舟、两项都开：终末地确认无角色，不该让强制重签漏记今日完成。"""
+
+    community = _FakeCommunity([_FakeAccount("uid-1", tokens={"SklandToken": "t"})])
+    _install(
+        monkeypatch,
+        [_FakeProvider("SklandToken", "森空岛")],
+        {
+            "SklandToken": _FakeRun(
+                results=[
+                    {
+                        "account": "主号/方舟(1)",
+                        "account_uid": "uid-1",
+                        "game": "明日方舟",
+                        "platform": "森空岛",
+                        "status": "成功",
+                        "reason": "",
+                    },
+                    {
+                        "account": "主号/终末地",
+                        "account_uid": "uid-1",
+                        "game": "终末地",
+                        "platform": "森空岛",
+                        "status": "跳过",
+                        "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
+                    },
+                ],
+                platforms=("森空岛",),
+            )
+        },
+    )
+
+    asyncio.run(SignFacade(community).run(force=True))
+
+    assert community.marked == ["uid-1"]
+
+
+def test_all_skips_are_not_counted_as_signed() -> None:
+    """整平台都是「跳过」时没有真正签到，不能记成当天已完成。"""
+
+    results: list[dict[str, object]] = [
+        {
+            "account_uid": "uid-1",
+            "platform": "森空岛",
+            "status": "跳过",
+        }
+    ]
+
+    assert not all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["森空岛"]
+    )
+
+
+def test_channel_disabled_skip_does_not_block_platform_completion() -> None:
+    """关闭某个渠道（如云原神）留下的跳过，不能否决同平台已成功的游戏。"""
+
+    results: list[dict[str, object]] = [
+        {
+            "account_uid": "uid-1",
+            "platform": "米游社",
+            "game": "原神",
+            "status": "成功",
+        },
+        {
+            "account_uid": "uid-1",
+            "platform": "米游社",
+            "game": "云原神",
+            "status": "跳过",
+            "reason": "已关闭云原神的签到",
+        },
+    ]
+
+    assert all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["米游社"]
+    )
+
+
+def test_rows_without_uid_do_not_match_any_account() -> None:
+    """没有账号 UID 的结果对不上任何账号：归一化必须补，否则强制重签会漏记。"""
+
+    results: list[dict[str, object]] = [
+        {"account": "主号/原神", "platform": "米游社", "status": "成功"}
+    ]
+
+    assert not all_enabled_platforms_signed(
+        results, account_uid="uid-1", enabled_platforms=["米游社"]
+    )
+
+
 def test_no_configured_credential_yields_no_results(monkeypatch: Any) -> None:
     """账号存在但一个凭据都没填时直接跳过，不产生占位结果。"""
 
@@ -339,9 +453,94 @@ def test_all_enabled_platforms_signed_requires_every_platform() -> None:
     )
 
 
+def test_disabled_games_are_filtered_out_of_provider_run(monkeypatch: Any) -> None:
+    """只把账号开启的游戏 ID 交给平台执行器，关闭的游戏不再发请求。"""
+
+    provider = _FakeProvider(
+        "MiyousheToken",
+        "米游社",
+        platform_id="miyoushe",
+        games=(GameOption("hk4e_cn", "原神"), GameOption("nap_cn", "绝区零")),
+    )
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"MiyousheToken": "cookie"},
+        game_switches={"miyoushe:nap_cn": False},
+    )
+    calls = _install(
+        monkeypatch,
+        [provider],
+        {"MiyousheToken": _FakeRun(platforms=("米游社",))},
+    )
+
+    asyncio.run(SignFacade(_FakeCommunity([account])).run())
+
+    assert calls == [("MiyousheToken", "cookie", frozenset({"hk4e_cn"}))]
+
+
+def test_all_games_disabled_skips_provider_entirely(monkeypatch: Any) -> None:
+    """账号把某社区的游戏全关掉时，连凭据校验都不该发起。"""
+
+    provider = _FakeProvider(
+        "MiyousheToken",
+        "米游社",
+        platform_id="miyoushe",
+        games=(GameOption("hk4e_cn", "原神"), GameOption("nap_cn", "绝区零")),
+    )
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"MiyousheToken": "cookie"},
+        game_switches={
+            "miyoushe:hk4e_cn": False,
+            "miyoushe:nap_cn": False,
+        },
+    )
+    calls = _install(
+        monkeypatch,
+        [provider],
+        {"MiyousheToken": _FakeRun(platforms=("米游社",))},
+    )
+
+    results = asyncio.run(SignFacade(_FakeCommunity([account])).run())
+
+    assert results == []
+    assert calls == []
+
+
+def test_passes_coin_guard_and_device_fields_to_provider(monkeypatch: Any) -> None:
+    """账号级熔断日期、设备字段与回写回调要传给平台执行器。"""
+
+    captured: dict[str, Any] = {}
+
+    async def fake_run(provider: _FakeProvider, token: str, **kwargs: Any) -> _FakeRun:
+        captured.update(kwargs)
+        return _FakeRun(platforms=("米游社",))
+
+    monkeypatch.setattr(
+        sign_module,
+        "get_community_sign_providers",
+        lambda: [_FakeProvider("MiyousheToken", "米游社", platform_id="miyoushe")],
+    )
+    monkeypatch.setattr(sign_module, "run_provider", fake_run)
+
+    account = _FakeAccount(
+        "uid-1",
+        tokens={"MiyousheToken": "cookie"},
+        device_id="device-id",
+        device_fp="device-fp",
+        coin_blocked_on=TODAY,
+    )
+
+    asyncio.run(SignFacade(_FakeCommunity([account])).run(force=True))
+
+    assert captured["coin_blocked_on"] == TODAY
+    assert captured["device_id"] == "device-id"
+    assert captured["device_fp"] == "device-fp"
+    assert callable(captured["on_coin_blocked"])
+
+
 def test_provider_fan_out_is_bounded(monkeypatch: Any) -> None:
     """平台并发受信号量约束：账号再多也不会一轮把平台全部打满。"""
-
     providers = [_FakeProvider(f"Token{index}", f"平台{index}") for index in range(6)]
     tokens = {provider.token_field: "token" for provider in providers}
     community = _FakeCommunity([_FakeAccount("uid-1", tokens=tokens)])

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 
-from signflow.api import NotesQueryIn, query_daily_notes
+from signflow.api import NotesQueryIn, SignRunIn, query_daily_notes, run_sign_in
 
 # 宿主 `provides_services` 注册的是插件实例上的方法本身（`CallGate.wrap` 包过的
 # 那个），所以 `require(...)` 返回的就是可调用的协程方法，代发端点直接 await 它。
@@ -143,6 +143,75 @@ def test_success_returns_camel_case_rows(monkeypatch):
     assert result.code == 200
     assert result.message == "共 1 条日常便笺"
     assert result.data == [{"account": "主号", "accountUid": "uid-1"}]
+
+
+class _SignService:
+    """签到服务的替身：门面实例方法，被代发端点 await。"""
+
+    def __init__(self, results):
+        self._results = results
+
+    async def __call__(self, force=False):
+        del force
+        return list(self._results)
+
+
+class _SignServices:
+    """只认识 signflow.sign 的服务面。"""
+
+    def __init__(self, results):
+        self._run = _SignService(results)
+
+    def require(self, name: str):
+        assert name == "signflow.sign"
+        return self._run
+
+
+def test_sign_run_message_does_not_drop_skipped_rows(monkeypatch):
+    """弹窗文案要和面板分档一致：跳过、待验证单列，数字能对上总数。"""
+
+    _patch_services(
+        monkeypatch,
+        _SignServices(
+            [
+                {"status": "成功"},
+                {"status": "已签到"},
+                {"status": "跳过"},
+                {"status": "待验证"},
+                {"status": "失败"},
+            ]
+        ),
+    )
+
+    result = asyncio.run(run_sign_in(SignRunIn()))
+
+    assert result.message == "签到完成：成功 1，已签到 1，跳过 1，待验证 1，失败 1"
+    assert (result.signed, result.skipped, result.failed) == (1, 1, 1)
+
+
+def test_sign_run_message_hides_empty_categories(monkeypatch):
+    """没有跳过/待验证的轮次不额外加尾巴，保持原来的短文案。"""
+
+    _patch_services(
+        monkeypatch, _SignServices([{"status": "成功"}, {"status": "失败"}])
+    )
+
+    result = asyncio.run(run_sign_in(SignRunIn()))
+
+    assert result.message == "签到完成：成功 1，已签到 0，失败 1"
+
+
+def test_sign_run_message_counts_non_standard_status_as_failure(monkeypatch):
+    """风控等非标准状态要归到失败，否则弹窗数字加起来对不上总数。"""
+
+    _patch_services(
+        monkeypatch,
+        _SignServices([{"status": "成功"}, {"status": "风控"}]),
+    )
+
+    result = asyncio.run(run_sign_in(SignRunIn()))
+
+    assert result.message == "签到完成：成功 1，已签到 0，失败 1"
 
 
 def test_plugin_page_serves_the_bundled_ui():

@@ -133,8 +133,10 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
       const configuredAccounts = computed(() => accounts.value.filter(account => (account.configured || []).length).length);
       const resultSummary = computed(() => {
         const results = lastResult.value?.results || [];
-        const ok = results.filter(item => item.status === "成功" || item.status === "已签到" || item.status === "跳过").length;
-        return { total: results.length, ok, failed: results.length - ok };
+        const ok = results.filter(item => item.status === "成功" || item.status === "已签到").length;
+        const skipped = results.filter(item => item.status === "跳过").length;
+        const pending = results.filter(item => item.status === "待验证").length;
+        return { total: results.length, ok, skipped, pending, failed: Math.max(0, results.length - ok - skipped - pending) };
       });
       const lastSignedLabel = computed(() => {
         const finishedAt = lastResult.value?.finishedAt;
@@ -249,6 +251,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           tokens: {},
           deviceId: "",
           deviceFp: "",
+          games: { ...(account.games || {}) },
         };
       }
 
@@ -272,6 +275,34 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         };
       }
 
+      function gameSwitchKey(platformId, gameId) {
+        return `${platformId}:${gameId}`;
+      }
+
+      function managedGameEnabled(platformId, gameId) {
+        return managedDraft.value?.games?.[gameSwitchKey(platformId, gameId)] !== false;
+      }
+
+      function updateManagedGame(platformId, gameId, enabled) {
+        if (!managedDraft.value) return;
+        managedDraft.value = {
+          ...managedDraft.value,
+          games: {
+            ...(managedDraft.value.games || {}),
+            [gameSwitchKey(platformId, gameId)]: Boolean(enabled),
+          },
+        };
+      }
+
+      function setManagedPlatformGames(item, enabled) {
+        if (!managedDraft.value) return;
+        const games = { ...(managedDraft.value.games || {}) };
+        for (const game of item.games || []) {
+          games[gameSwitchKey(item.platformId, game.id)] = Boolean(enabled);
+        }
+        managedDraft.value = { ...managedDraft.value, games };
+      }
+
       async function saveManagedAccount() {
         const account = managedAccount.value;
         const draft = managedDraft.value;
@@ -284,7 +315,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           const value = String(draft.tokens?.[item.field] || "").trim();
           if (value) tokens[item.field] = value;
         }
-        const body = { name, enabled: Boolean(draft.enabled), tokens };
+        const body = {
+          name,
+          enabled: Boolean(draft.enabled),
+          tokens,
+          games: { ...(draft.games || {}) },
+        };
         const deviceId = String(draft.deviceId || "").trim();
         const deviceFp = String(draft.deviceFp || "").trim();
         if (deviceId) body.deviceId = deviceId;
@@ -314,6 +350,20 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           await loadAccounts();
         } finally {
           togglingUid.value = "";
+        }
+      }
+
+      async function clearCoinBlocked(account) {
+        if (!editable.value || manageSaving.value) return;
+        manageSaving.value = true;
+        try {
+          await api("PATCH", `/accounts/${encodeURIComponent(account.uid)}`, { coinBlockedOn: "" });
+          notify(t(props.panel, "panel.accounts.coinBlockedCleared", "米游币验证标记已清除"));
+          await loadAccounts();
+        } catch (error) {
+          notify(messageOf(error), true);
+        } finally {
+          manageSaving.value = false;
         }
       }
 
@@ -845,6 +895,9 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         if (status === "跳过") {
           return h("span", { class: ["sf-tag", "sf-skip"] }, status);
         }
+        if (status === "待验证") {
+          return h("span", { class: ["sf-tag", "sf-warn"] }, status);
+        }
         const ok = status === "成功" || status === "已签到";
         return h("span", { class: ["sf-tag", ok ? "sf-ok" : "sf-bad"] }, status || t(props.panel, "panel.result.failed", "失败"));
       }
@@ -884,27 +937,31 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
         }
         const finishedAt = formatResultTime(lastResult.value?.finishedAt);
         return h("div", { class: "sf-result-list" }, [...groups.entries()].map(([platform, items], groupIndex) => {
-          const failed = items.filter(item => !["成功", "已签到", "跳过"].includes(item.status)).length;
-          const hasSkip = items.some(item => item.status === "跳过");
+          const failed = items.filter(item => !["成功", "已签到", "跳过", "待验证"].includes(item.status)).length;
+          const pending = items.filter(item => item.status === "待验证").length;
+          const skipped = items.filter(item => item.status === "跳过").length;
           const summaryLabel = failed
             ? t(props.panel, "panel.result.groupFailed", "{count} 项失败").replace("{count}", String(failed))
-            : hasSkip
-              ? t(props.panel, "panel.result.groupDone", "全部完成")
-              : t(props.panel, "panel.result.groupOk", "全部成功");
+            : pending
+              ? t(props.panel, "panel.result.groupPending", "{count} 项待验证").replace("{count}", String(pending))
+              : skipped
+                ? t(props.panel, "panel.result.groupSkipped", "{count} 项跳过").replace("{count}", String(skipped))
+                : t(props.panel, "panel.result.groupOk", "全部成功");
           return h("article", { class: "sf-result-card", key: `${platform}-${groupIndex}` }, [
             h("div", { class: "sf-result-head" }, [
               h("div", { class: "sf-result-title" }, [
                 h("strong", { class: "sf-result-game" }, platform),
                 h("span", { class: "sf-result-platform" }, `${items.length} ${t(props.panel, "panel.result.count", "条签到结果")}`),
               ]),
-              h("span", { class: ["sf-tag", failed ? "sf-bad" : "sf-ok"] }, summaryLabel),
+              h("span", { class: ["sf-tag", failed ? "sf-bad" : pending ? "sf-warn" : "sf-ok"] }, summaryLabel),
             ]),
             h("div", { class: "sf-result-rows" }, items.map((item, index) => {
               const ok = item.status === "成功" || item.status === "已签到";
               const skipped = item.status === "跳过";
+              const pendingRow = item.status === "待验证";
               const reason = resultReason(item);
               return h("div", { class: "sf-result-row", key: index }, [
-                h("span", { class: ["sf-result-check", ok ? "sf-check-ok" : skipped ? "sf-check-skip" : "sf-check-bad"] }, ok ? "✓" : skipped ? "–" : "!"),
+                h("span", { class: ["sf-result-check", ok ? "sf-check-ok" : skipped ? "sf-check-skip" : pendingRow ? "sf-check-warn" : "sf-check-bad"] }, ok ? "✓" : skipped ? "–" : "!"),
                 h("div", { class: "sf-result-main" }, [
                   h("div", { class: "sf-result-row-head" }, [
                     h("strong", { class: "sf-result-row-title" }, item.game || "-"),
@@ -925,6 +982,7 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
 
       function renderAccount(account) {
         const configured = Array.isArray(account.configured) ? account.configured : [];
+        const disabledGames = Object.values(account.games || {}).filter(value => value === false).length;
         const initials = String(account.name || "S").trim().slice(0, 1).toUpperCase();
         const credentialSummary = t(props.panel, "panel.accounts.credentialSummary", "{configured}/{total} 项凭据")
           .replace("{configured}", String(configured.length))
@@ -957,12 +1015,109 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
               h("button", { class: "sf-btn sf-btn-ghost", onClick: () => openManage(account) }, t(props.panel, "panel.accounts.manage", "管理账号")),
             ]) : null,
           ]),
-          h("div", { class: "sf-account-badges" }, prioritizeConfiguredFields(credentialFields.value, configured).map(item =>
-            h("span", { class: ["sf-tag", configured.includes(item.field) ? "sf-ok" : "sf-tag-muted"], key: item.field }, [
-              h("span", { class: "sf-dot" }),
-              labelFor(item.field),
-            ])
+          h("div", { class: "sf-account-badges" }, [
+            ...prioritizeConfiguredFields(credentialFields.value, configured).map(item =>
+              h("span", { class: ["sf-tag", configured.includes(item.field) ? "sf-ok" : "sf-tag-muted"], key: item.field }, [
+                h("span", { class: "sf-dot" }),
+                labelFor(item.field),
+              ])
+            ),
+            disabledGames
+              ? h("span", { class: "sf-tag sf-warn" }, t(props.panel, "panel.accounts.disabledGamesCount", "{count} 个游戏关闭")
+                  .replace("{count}", String(disabledGames)))
+              : null,
+            account.coinBlockedOn
+              ? h("span", { class: "sf-tag sf-warn" }, t(props.panel, "panel.accounts.coinBlockedBadge", "米游币待验证"))
+              : null,
+          ]),
+        ]);
+      }
+
+      function availableGameGroups(account, draft) {
+        const configured = new Set(account?.configured || []);
+        for (const item of credentialFields.value) {
+          if (String(draft?.tokens?.[item.field] || "").trim()) configured.add(item.field);
+        }
+        return orderedCredentialFields()
+          .filter(item => Array.isArray(item.games) && item.games.length)
+          .filter(item =>
+            configured.has(item.field)
+            || (item.field === "CloudGenshinToken" && configured.has("MiyousheToken"))
+          )
+          .map(item => ({
+            item,
+            reuseMiyoushe:
+              item.field === "CloudGenshinToken"
+              && !configured.has(item.field)
+              && configured.has("MiyousheToken"),
+          }));
+      }
+
+      function renderGameSwitches(account, draft) {
+        const groups = availableGameGroups(account, draft);
+        return h("section", { class: "sf-drawer-section" }, [
+          h("div", { class: "sf-drawer-section-head" }, [
+            h("strong", {}, t(props.panel, "panel.accounts.gamesSection", "签到游戏")),
+            h("span", { class: "sf-muted sf-small" }, t(props.panel, "panel.accounts.gamesSectionHint", "按社区单独开关")),
+          ]),
+          h("p", { class: "sf-game-hint" }, t(
+            props.panel,
+            "panel.accounts.gamesHint",
+            "关闭后不会请求该游戏；账号仍可在其它社区正常签到。",
           )),
+          groups.length
+            ? h("div", { class: "sf-game-list" }, groups.map(({ item, reuseMiyoushe }) => {
+                const games = item.games || [];
+                const enabledCount = games.filter(game => managedGameEnabled(item.platformId, game.id)).length;
+                const countText = t(props.panel, "panel.accounts.gamesEnabledCount", "{enabled}/{total} 开启")
+                  .replace("{enabled}", String(enabledCount))
+                  .replace("{total}", String(games.length));
+                return h("div", { class: "sf-game-group", key: item.field }, [
+                  h("div", { class: "sf-game-group-head" }, [
+                    h("span", { class: "sf-game-group-name" }, labelFor(item.field)),
+                    h("span", { class: "sf-game-group-count" }, countText),
+                    reuseMiyoushe
+                      ? h("span", { class: "sf-game-group-note" }, t(props.panel, "panel.accounts.gamesReuseMiyoushe", "复用米游社凭据"))
+                      : null,
+                    h("div", { class: "sf-game-group-actions" }, [
+                      h("button", {
+                        type: "button",
+                        disabled: manageSaving.value || enabledCount === games.length,
+                        onClick: () => setManagedPlatformGames(item, true),
+                      }, t(props.panel, "panel.accounts.gamesAllOn", "全开")),
+                      h("button", {
+                        type: "button",
+                        disabled: manageSaving.value || enabledCount === 0,
+                        onClick: () => setManagedPlatformGames(item, false),
+                      }, t(props.panel, "panel.accounts.gamesAllOff", "全关")),
+                    ]),
+                  ]),
+                  h("div", { class: "sf-game-grid" }, games.map(game => {
+                    const checked = managedGameEnabled(item.platformId, game.id);
+                    return h("div", {
+                      class: checked ? "sf-game-row" : "sf-game-row sf-game-row-off",
+                      key: game.id,
+                    }, [
+                      h("span", { class: "sf-game-name", title: game.name }, game.name),
+                      h("label", { class: "sf-switch sf-switch-sm" }, [
+                        h("input", {
+                          type: "checkbox",
+                          checked,
+                          disabled: manageSaving.value,
+                          "aria-label": `${game.name} ${t(props.panel, "panel.accounts.gamesSection", "签到游戏")}`,
+                          onChange: event => updateManagedGame(item.platformId, game.id, event.target.checked),
+                        }),
+                        h("span", { class: "sf-switch-track" }),
+                      ]),
+                    ]);
+                  })),
+                ]);
+              }))
+            : h("div", { class: "sf-game-empty" }, t(
+                props.panel,
+                "panel.accounts.gamesEmpty",
+                "配置平台凭据后，可在这里设置每个游戏的签到开关。",
+              )),
         ]);
       }
 
@@ -1054,6 +1209,22 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
                   ]);
                 }),
               ]),
+              renderGameSwitches(account, draft),
+              account.coinBlockedOn
+                ? h("section", { class: "sf-drawer-section" }, [
+                    h("div", { class: "sf-drawer-section-head" }, [
+                      h("strong", {}, t(props.panel, "panel.accounts.coinBlockedTitle", "米游币签到待验证")),
+                      h("span", { class: "sf-muted sf-small" }, account.coinBlockedOn),
+                    ]),
+                    h("p", { class: "sf-muted sf-small" }, t(props.panel, "panel.accounts.coinBlockedHint", "今日讨论区签到触发了人机验证。请到米游社 App 完成一次社区签到/验证，然后点击下方按钮清除标记，再点「强制重签」。")),
+                    h("button", {
+                      class: "sf-btn sf-primary",
+                      type: "button",
+                      disabled: manageSaving.value,
+                      onClick: () => clearCoinBlocked(account),
+                    }, t(props.panel, "panel.accounts.coinBlockedClear", "已完成验证，清除标记")),
+                  ])
+                : null,
               h("section", { class: "sf-drawer-section" }, [
                 h("div", { class: "sf-drawer-section-head" }, [
                   h("strong", {}, t(props.panel, "panel.accounts.deviceSection", "设备信息")),
@@ -1330,8 +1501,8 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
           h("div", { class: "sf-coach sf-coach-tip" }, [
             h("span", { class: "sf-coach-icon" }, "i"),
             h("div", {}, [
-              h("strong", {}, t(props.panel, "panel.coin.title", "米游币每日任务")),
-              h("p", {}, t(props.panel, "panel.coin.hint", "米游币每日任务已默认随米游社签到执行；失败只作为可选结果展示，不影响游戏签到完成判定。")),
+              h("strong", {}, t(props.panel, "panel.coin.title", "米游币签到")),
+              h("p", {}, t(props.panel, "panel.coin.hint", "米游币签到已默认随米游社签到执行；仅完成讨论区签到，阅读、点赞、分享不再执行；失败只作为可选结果展示，不影响游戏签到完成判定。")),
             ]),
           ]),
         ]);
@@ -1374,6 +1545,12 @@ globalThis.__AUTO_MAS_PLUGIN_MODULE__ = (function () {
             h("div", { class: "sf-result-summary" }, [
               h("span", { class: "sf-summary-chip" }, `${t(props.panel, "panel.sign.total", "结果")} ${resultSummary.value.total}`),
               h("span", { class: "sf-summary-chip sf-summary-ok" }, `${t(props.panel, "panel.sign.ok", "成功")} ${resultSummary.value.ok}`),
+              resultSummary.value.skipped
+                ? h("span", { class: "sf-summary-chip sf-summary-skip" }, `${t(props.panel, "panel.sign.skipped", "跳过")} ${resultSummary.value.skipped}`)
+                : null,
+              resultSummary.value.pending
+                ? h("span", { class: "sf-summary-chip sf-summary-warn" }, `${t(props.panel, "panel.sign.pending", "待验证")} ${resultSummary.value.pending}`)
+                : null,
               h("span", { class: "sf-summary-chip sf-summary-bad" }, `${t(props.panel, "panel.sign.failed", "失败")} ${resultSummary.value.failed}`),
             ]),
             renderResults(),

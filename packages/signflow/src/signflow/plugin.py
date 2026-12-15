@@ -65,7 +65,7 @@ class Plugin(ExtensionPlugin):
         self._facade = CommunityFacade(self._note_cache_ttl)
         self._sign = SignFacade(
             self._facade,
-            # 设置页已移除「签到米游币」开关，米游币每日任务固定启用。
+            # 设置页已移除「签到米游币」开关，米游币签到固定启用。
             coin_enabled=lambda: True,
         )
         self._reports = ReportStore()

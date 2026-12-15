@@ -37,6 +37,20 @@ SKLAND_GAME_MAPPING = {
 }
 
 
+def _skland_game_has_no_roles(game_result: Mapping[str, object]) -> bool:
+    """判断某个游戏是不是「查询成功但没有任何角色」。
+
+    只有总计为 0（或缺省）且成功/重复/失败、失败原因全空时才算空结果。协议侧
+    任何错误都会写进「失败」，这里不能把它吞成「跳过」。
+    """
+
+    if game_result.get("总计") not in (0, None):
+        return False
+    if game_result.get("失败原因"):
+        return False
+    return not any(game_result.get(key) for key in ("成功", "重复", "失败"))
+
+
 def build_skland_sign_results(
     raw_result: object,
     *,
@@ -66,6 +80,9 @@ def build_skland_sign_results(
 
     if any(game_key in raw_result for game_key in SKLAND_GAME_MAPPING):
         for game_key, game_name in SKLAND_GAME_MAPPING.items():
+            if game_key not in raw_result:
+                # 单游戏模式只查了一个游戏，另一个游戏压根没请求：不能当成空结果补「跳过」。
+                continue
             game_result = raw_result.get(game_key, {})
             if not isinstance(game_result, dict):
                 results.append(
@@ -98,6 +115,21 @@ def build_skland_sign_results(
                         "status": "失败",
                         "reward": "",
                         "reason": reason,
+                    }
+                )
+                continue
+            if _skland_game_has_no_roles(game_result):
+                # 查询成功、只是这个游戏没有绑定角色（或已被开关挡住）：这是「跳过」，
+                # 不能让平台汇总补一条「未获取到可签到角色」的假失败。
+                results.append(
+                    {
+                        "account": f"{account_name}/{game_name}",
+                        "account_uid": account_uid,
+                        "game": game_name,
+                        "platform": "森空岛",
+                        "status": "跳过",
+                        "reward": "",
+                        "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
                     }
                 )
                 continue

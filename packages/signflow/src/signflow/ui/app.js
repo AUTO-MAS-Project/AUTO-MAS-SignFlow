@@ -64,6 +64,9 @@ function esc(value) {
 function statusTag(status) {
   if (status === "成功") return `<span class="tag ok">${esc(status)}</span>`;
   if (status === "已签到") return `<span class="tag">${esc(status)}</span>`;
+  // 跳过没有奖励，也不是失败；待验证只是等人机验证，都不该标红。
+  if (status === "跳过") return `<span class="tag">${esc(status)}</span>`;
+  if (status === "待验证") return `<span class="tag warn">${esc(status)}</span>`;
   return `<span class="tag bad">${esc(status || "失败")}</span>`;
 }
 
@@ -251,8 +254,9 @@ document.getElementById("run-sign").onclick = async (event) => {
   button.disabled = true;
   try {
     const data = await api("/sign/run", "POST", { force: document.getElementById("force-sign").checked });
+    const skippedRows = (data.results || []).filter((item) => item.status === "跳过").length;
     document.getElementById("sign-results").innerHTML = renderSignResults(data.results);
-    document.getElementById("last-result").textContent = `本轮 ${data.results.length} 条：成功 ${data.signed}，跳过 ${data.skipped}，失败 ${data.failed}`;
+    document.getElementById("last-result").textContent = `本轮 ${data.results.length} 条：成功 ${data.signed}，已签到 ${data.skipped}，失败 ${data.failed}${skippedRows ? `，跳过 ${skippedRows}` : ""}`;
     toast(data.message || "签到完成");
   } catch (error) { toast(error.message, true); }
   finally { button.disabled = false; }

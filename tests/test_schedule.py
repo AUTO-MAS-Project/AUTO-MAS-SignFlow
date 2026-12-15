@@ -83,6 +83,46 @@ def test_format_report_without_rows() -> None:
     assert format_report([]) == "本轮没有需要签到的社区账号。"
 
 
+def test_format_report_lists_pending_separately() -> None:
+    """待验证单列出来，不能因为别的平台都成功就写「全部完成」。"""
+
+    text = format_report(
+        [
+            {"platform": "森空岛", "account": "主号", "status": "成功", "reason": ""},
+            {
+                "platform": "米游社",
+                "account": "主号/米游社",
+                "status": "待验证",
+                "reason": "需要人机验证",
+            },
+        ]
+    )
+
+    assert "共 2 条，待验证 1 条，其余完成" in text
+    assert "米游社 · 主号/米游社 · 待验证：需要人机验证" in text
+
+
+def test_format_report_counts_pending_alongside_failure() -> None:
+    text = format_report(
+        [
+            {
+                "platform": "库街区",
+                "account": "主号",
+                "status": "失败",
+                "reason": "登录过期",
+            },
+            {
+                "platform": "米游社",
+                "account": "主号/米游社",
+                "status": "待验证",
+                "reason": "需要人机验证",
+            },
+        ]
+    )
+
+    assert "共 2 条，失败 1 条，待验证 1 条" in text
+
+
 class _IdlePlugin:
     """只提供调度器需要的两件事：签到设置与（不会被调用的）签到入口。"""
 

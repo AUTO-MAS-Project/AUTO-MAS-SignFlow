@@ -399,21 +399,38 @@ def parse_kuro_credential(raw: str) -> tuple[str, str, str]:
 # ==================== 签到主流程 ====================
 
 
-async def kuro_sign_in(token: str, proxy: str | None = None) -> list[dict[str, object]]:
+async def kuro_sign_in(
+    token: str,
+    proxy: str | None = None,
+    *,
+    enabled_games: frozenset[str] | None = None,
+) -> list[dict[str, object]]:
     """库街区社区签到
 
     Args:
         token: 库街区 Token 或包含设备标识的凭据 JSON
         proxy: 代理地址
+        enabled_games: 只签这些 gameId；`None` 表示清单内全部开启
 
     Returns:
         签到结果列表，每项包含 account, game, platform, status, reward, reason
     """
+    active_game_ids = tuple(
+        game_id
+        for game_id in GAME_CONFIG
+        if enabled_games is None or game_id in enabled_games
+    )
+    if not active_game_ids:
+        logger.info("库街区已关闭全部游戏的签到")
+        return []
+
     results = []
 
     if not token or not token.strip():
         logger.warning("库街区 Token 为空")
-        return _kuro_game_failure_results("未知/库街区", "Token 为空")
+        return _kuro_game_failure_results(
+            "未知/库街区", "Token 为空", game_ids=active_game_ids
+        )
 
     token, dev_code, distinct_id = parse_kuro_credential(token)
 
@@ -427,6 +444,7 @@ async def kuro_sign_in(token: str, proxy: str | None = None) -> list[dict[str, o
             return _kuro_game_failure_results(
                 "未知/库街区",
                 reason,
+                game_ids=active_game_ids,
                 status=_kuro_result_status(e),
             )
 
@@ -435,19 +453,28 @@ async def kuro_sign_in(token: str, proxy: str | None = None) -> list[dict[str, o
 
         # 获取游戏角色列表
         try:
-            roles = await _get_role_list(token, dev_code, distinct_id, user_id, client)
+            roles = await _get_role_list(
+                token,
+                dev_code,
+                distinct_id,
+                user_id,
+                client,
+                game_ids=active_game_ids,
+            )
         except Exception as e:
             reason = _log_kuro_exception("获取库街区游戏角色失败", e)
             return _kuro_game_failure_results(
                 f"{nick_name}/库街区",
                 reason,
+                game_ids=active_game_ids,
                 status=_kuro_result_status(e),
             )
 
         query_failures = [
             role
             for role in roles
-            if role.get("_queryError") and str(role.get("gameId", "")) in GAME_CONFIG
+            if role.get("_queryError")
+            and str(role.get("gameId", "")) in active_game_ids
         ]
         for failure in query_failures:
             game_id = str(failure["gameId"])
@@ -467,10 +494,24 @@ async def kuro_sign_in(token: str, proxy: str | None = None) -> list[dict[str, o
             role
             for role in roles
             if not role.get("_queryError")
-            and str(role.get("gameId", "")) in GAME_CONFIG
+            and str(role.get("gameId", "")) in active_game_ids
         ]
         if not signable_roles:
-            logger.warning("未找到库街区绑定的游戏角色")
+            if query_failures:
+                # 真正的查询错误已经写成失败行，原样返回。
+                return results
+            # 查询全部成功却没有可签角色：未绑定，或绑定的游戏已关闭。
+            logger.info("库街区没有可签到的角色，跳过")
+            results.append(
+                {
+                    "account": f"{nick_name}/库街区",
+                    "game": "库街区",
+                    "platform": "库街区",
+                    "status": "跳过",
+                    "reward": "",
+                    "reason": "没有可签到的角色（未绑定或该游戏已关闭）",
+                }
+            )
             return results
 
         # 逐游戏执行签到；账号级库洛币打卡在收尾合并，不新增重复结果。
@@ -676,13 +717,15 @@ async def _get_role_list(
     distinct_id: str,
     user_id: str,
     client: httpx.AsyncClient,
+    *,
+    game_ids: tuple[str, ...] | None = None,
 ) -> list[dict[str, object]]:
-    """获取游戏角色列表"""
+    """获取游戏角色列表；只查询本次开启的游戏。"""
     headers = _kuro_request_headers(BBS_HEADERS, token, dev_code, distinct_id)
 
     all_roles = []
 
-    for game_id in GAME_CONFIG:
+    for game_id in tuple(GAME_CONFIG) if game_ids is None else game_ids:
         game_name = GAME_CONFIG[game_id]["name"]
         try:
             response = await client.post(

@@ -235,6 +235,35 @@ def test_facade_update_rejects_unknown_token_field(tmp_path):
         facade.update_account(account.uid, tokens={"NotAToken": "x"})
 
 
+def test_facade_updates_game_switches_and_keeps_defaults(tmp_path):
+    """游戏开关按差异落盘；没提交的键继续沿用原值，未知键直接报错。"""
+
+    store = AccountsStore(tmp_path / "accounts.json")
+    facade = CommunityFacade(store=store)
+    account = facade.create_account("主号")
+
+    assert account.game_switches["miyoushe:hk4e_cn"] is True
+
+    updated = facade.update_account(account.uid, games={"miyoushe:nap_cn": False})
+    assert updated.game_switches["miyoushe:nap_cn"] is False
+    assert updated.game_switches["miyoushe:hk4e_cn"] is True
+    assert store.get(account.uid).game_switches == {"miyoushe:nap_cn": False}
+
+    facade.update_account(account.uid, games={"kuro:3": False})
+    assert store.get(account.uid).game_switches == {
+        "miyoushe:nap_cn": False,
+        "kuro:3": False,
+    }
+
+    # 前端保存的是完整映射；重新打开一个游戏时应从差异里移除，而不是留下 True。
+    updated = facade.update_account(account.uid, games={"miyoushe:nap_cn": True})
+    assert updated.game_switches["miyoushe:nap_cn"] is True
+    assert store.get(account.uid).game_switches == {"kuro:3": False}
+
+    with pytest.raises(ValueError, match="未知签到游戏"):
+        facade.update_account(account.uid, games={"miyoushe:not-a-game": False})
+
+
 def test_store_upsert_is_atomic_under_concurrency(tmp_path):
     """并发写入不能互相覆盖：读-改-写必须整段持锁。
 

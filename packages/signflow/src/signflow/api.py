@@ -187,6 +187,13 @@ class GachaGamesOut(OutBase):
     games: list[str] = Field(default_factory=list)
 
 
+class GameMetadata(BaseModel):
+    """一张可单独开关的签到游戏卡片。"""
+
+    id: str
+    name: str
+
+
 class CredentialMetadata(BaseModel):
     """一张凭据卡片的最小描述，不读取凭据原文。"""
 
@@ -194,6 +201,7 @@ class CredentialMetadata(BaseModel):
     field: str
     labelKey: str
     actions: list[str] = Field(default_factory=list)
+    games: list[GameMetadata] = Field(default_factory=list)
 
 
 class MetadataOut(OutBase):
@@ -285,6 +293,7 @@ async def get_metadata() -> MetadataOut:
             field=provider.token_field,
             labelKey=provider.label_key,
             actions=list(actions.get(provider.token_field, ())),
+            games=[GameMetadata(id=game.id, name=game.name) for game in provider.games],
         )
         for provider in PROVIDERS
     ]
@@ -929,7 +938,10 @@ class AccountOut(BaseModel):
     name: str
     enabled: bool
     lastSignedOn: str = ""
+    # 米游币讨论区签到触发人机验证的日期；前端据此展示「待验证」标记。
+    coinBlockedOn: str = ""
     configured: list[str] = Field(default_factory=list)
+    games: dict[str, bool] = Field(default_factory=dict)
 
 
 class AccountsOut(OutBase):
@@ -952,6 +964,9 @@ class AccountUpdateIn(BaseModel):
     tokens: dict[str, str] | None = None
     deviceId: str | None = None
     deviceFp: str | None = None
+    # 传空串表示用户已确认完成人机验证，立即解除米游币熔断。
+    coinBlockedOn: str | None = None
+    games: dict[str, bool] | None = None
 
 
 class AccountDeleteOut(OutBase):
@@ -968,9 +983,9 @@ class SignRunOut(OutBase):
     """一轮签到结果。"""
 
     results: list[dict[str, object]] = Field(default_factory=list)
-    signed: int = 0
-    skipped: int = 0
-    failed: int = 0
+    signed: int = Field(default=0, description="本轮新签到成功的条目数")
+    skipped: int = Field(default=0, description="今日此前已签到的条目数")
+    failed: int = Field(default=0, description="失败条目数")
 
 
 class SignResultOut(OutBase):
@@ -1001,7 +1016,9 @@ def _account_out(account) -> AccountOut:
         name=account.name,
         enabled=account.enabled,
         lastSignedOn=account.last_signed_on,
+        coinBlockedOn=getattr(account, "coin_blocked_on", ""),
         configured=sorted(name for name, value in account.tokens.items() if value),
+        games=dict(getattr(account, "game_switches", {}) or {}),
     )
 
 
@@ -1062,6 +1079,8 @@ async def update_account(
             tokens=payload.tokens,
             device_id=payload.deviceId,
             device_fp=payload.deviceFp,
+            coin_blocked_on=payload.coinBlockedOn,
+            games=payload.games,
         )
     except ValueError as error:
         return AccountOut(
@@ -1114,13 +1133,24 @@ async def run_sign_in(payload: SignRunIn = Body(default=SignRunIn())) -> SignRun
         return SignRunOut(code=500, status="error", message="社区签到失败")
 
     signed = sum(1 for item in results if item.get("status") == "成功")
-    skipped = sum(1 for item in results if item.get("status") == "已签到")
-    failed = sum(1 for item in results if item.get("status") == "失败")
+    already_signed = sum(1 for item in results if item.get("status") == "已签到")
+    skipped = sum(1 for item in results if item.get("status") == "跳过")
+    pending = sum(1 for item in results if item.get("status") == "待验证")
+    # 「失败」取剩余量：风控等非标准状态在面板上本来就按失败展示，这里跟着走，
+    # 才能保证弹窗里的分档加起来等于结果总数。
+    failed = max(0, len(results) - signed - already_signed - skipped - pending)
+    # 跳过与待验证单列，和面板上的分档保持一致；否则弹窗里的数字加起来对不上总数。
+    parts = [f"成功 {signed}", f"已签到 {already_signed}"]
+    if skipped:
+        parts.append(f"跳过 {skipped}")
+    if pending:
+        parts.append(f"待验证 {pending}")
+    parts.append(f"失败 {failed}")
     return SignRunOut(
-        message=f"签到完成：成功 {signed}，已签到 {skipped}，失败 {failed}",
+        message="签到完成：" + "，".join(parts),
         results=list(results),
         signed=signed,
-        skipped=skipped,
+        skipped=already_signed,
         failed=failed,
     )
 

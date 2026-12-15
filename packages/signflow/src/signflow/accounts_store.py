@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Annotated, Any, Callable
 
 from auto_mas_core import encrypted
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "TOKEN_FIELDS",
@@ -92,6 +92,11 @@ class AccountRecord(BaseModel):
     last_signed_on: str = ""
     miyoushe_device_id: str = ""
     miyoushe_device_fp: str = ""
+    # 米游币讨论区签到触发人机验证的日期（YYYY-MM-DD）。当天只记录一次并停止
+    # 自动重试，等用户在官方 App 完成验证、手动清除标记后再恢复。
+    coin_blocked_on: str = ""
+    # 只保存用户改过的差异；缺失键按开启处理，见 `games.effective_switches`。
+    game_switches: dict[str, bool] = Field(default_factory=dict)
 
     SklandToken: Annotated[str, encrypted()] = ""
     MiyousheToken: Annotated[str, encrypted()] = ""
@@ -307,6 +312,34 @@ class AccountsStore:
                     outcome["result"] = "unchanged"
                     return False
                 records[index] = record.with_token(field, value)
+                outcome["result"] = "saved"
+                return True
+            return False
+
+        self._mutate(apply)
+        return str(outcome["result"])
+
+    def update_coin_blocked(self, account_uid: str, when: str) -> str:
+        """原子更新账号的米游币熔断日期，返回 `saved` / `unchanged` / `missing`。
+
+        签到期间其他平台可能同时刷新凭据；和 `update_token` 一样，读取、修改与
+        落盘必须在同一把锁内完成，否则会把并发写回的新凭据覆盖回旧值。
+        """
+
+        target = str(account_uid).strip()
+        normalized = str(when or "").strip()[:10]
+        outcome = {"result": "missing"}
+
+        def apply(records: list[AccountRecord]) -> bool:
+            for index, record in enumerate(records):
+                if record.uid != target:
+                    continue
+                if record.coin_blocked_on == normalized:
+                    outcome["result"] = "unchanged"
+                    return False
+                payload = record.model_dump()
+                payload["coin_blocked_on"] = normalized
+                records[index] = type(record).model_validate(payload)
                 outcome["result"] = "saved"
                 return True
             return False

@@ -71,10 +71,13 @@ def format_report(results: Iterable[Mapping[str, object]]) -> str:
 
     lines: list[str] = []
     failed = 0
+    pending = 0
     for row in rows:
         status = str(row.get("status") or "")
         if status == "失败":
             failed += 1
+        elif status == "待验证":
+            pending += 1
         reason = str(row.get("reason") or "").strip()
         head = " · ".join(
             part
@@ -86,11 +89,15 @@ def format_report(results: Iterable[Mapping[str, object]]) -> str:
             if part
         )
         lines.append(f"{head}：{reason}" if reason else head)
-    summary = (
-        f"共 {len(rows)} 条，失败 {failed} 条"
-        if failed
-        else f"共 {len(rows)} 条，全部完成"
-    )
+    if failed:
+        summary = f"共 {len(rows)} 条，失败 {failed} 条"
+    elif pending:
+        summary = f"共 {len(rows)} 条，待验证 {pending} 条，其余完成"
+    else:
+        summary = f"共 {len(rows)} 条，全部完成"
+    # 待验证（如米游币触发人机验证）与失败分开计数，但不从标题里丢掉。
+    if failed and pending:
+        summary += f"，待验证 {pending} 条"
     return f"{summary}\n" + "\n".join(lines)
 
 
