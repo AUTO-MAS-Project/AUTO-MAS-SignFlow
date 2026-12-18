@@ -35,7 +35,7 @@ from pathlib import Path
 PACKAGES = Path(__file__).resolve().parents[1] / "packages"
 
 for src in sorted(PACKAGES.glob("*/src")):
-    if str(src) not in sys.path:
+    if os.environ.get("GITHUB_ACTIONS") != "true" and str(src) not in sys.path:
         sys.path.insert(0, str(src))
 
 
