@@ -15,10 +15,10 @@ keywords = ["auto-mas-plugin", "auto-mas-id:signflow"]
 dependencies = ["auto-mas-core>=5.10.0b2,<6"]
 
 [project.urls]
-Homepage = "https://github.com/AUTO-MAS-Project/SignFlow"
-Repository = "https://github.com/AUTO-MAS-Project/SignFlow"
+Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
+Repository = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow"
 Documentation = "https://doc.auto-mas.top/developer/"
-Changelog = "https://github.com/AUTO-MAS-Project/SignFlow/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-suite-signflow/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]

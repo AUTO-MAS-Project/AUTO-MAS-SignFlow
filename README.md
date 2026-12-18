@@ -67,6 +67,8 @@ python -m build --outdir dist packages/signflow
 
 ## 发布
 
+手动运行 `publish.yml` 会验收全部发行包，不上传 PyPI，也不创建 GitHub Release。
+
 四个包同版本发布（lockstep）：先把四个 `packages/*/pyproject.toml` 的 `version` 与
 `CHANGELOG.md` 一起改到同一版本，再打 `vX.Y.Z` 标签推送，`.github/workflows/publish.yml`
 会在一次作业里依次构建四个包，校验元数据后用 PyPI 受信发布统一上传。
@@ -75,7 +77,7 @@ python -m build --outdir dist packages/signflow
 `signflow-token` 各配置一次受信发布者（Environment 填 `pypi`），
 仓库侧不需要保存任何 PyPI 密钥。
 
-插件包声明 `auto-mas-core>=5.10.0b1,<6`：这一版宿主仍提供插件门牌，插件协议版本为 `6`；
+插件包声明 `auto-mas-core>=5.10.0b2,<6`：这一版宿主仍提供插件门牌，插件协议版本为 `6`；
 社区账号字段 `GameSign_Accounts` 已随本插件迁出宿主配置，改由插件自己的
 `data/signflow/accounts.json` 持有。
 
