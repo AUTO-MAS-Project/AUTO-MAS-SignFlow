@@ -13,10 +13,6 @@
     {
       "surface": "settings",
       "page": "settings"
-    },
-    {
-      "surface": "tools",
-      "page": "settings"
     }
   ]
 }

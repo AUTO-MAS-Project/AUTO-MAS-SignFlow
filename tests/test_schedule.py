@@ -248,3 +248,140 @@ def test_scheduler_does_not_start_when_disabled_even_if_run_on_startup() -> None
 
     asyncio.run(scenario())
     assert calls == []
+
+
+class _WaitingPlugin:
+    """启用自动签到但下一次触发还早，用于确认空闲等待不占宿主工作。"""
+
+    def sign_settings(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(enabled=True, time="08:00", notify=False)
+
+    async def run_sign_in(self, force: bool = False, *, wait: bool = False):
+        raise AssertionError("未到触发时间不应签到")
+
+
+def _require_plugin_operation():
+    from auto_mas_core.host.core import ChangeGate
+
+    if not hasattr(ChangeGate, "plugin_operation"):
+        pytest.skip("宿主尚未提供 ChangeGate.plugin_operation，需要配套宿主版本")
+    return ChangeGate
+
+
+class _LegacyChangeGate:
+    """模拟尚未提供 plugin_operation 的旧宿主接口。"""
+
+
+def test_run_sign_in_falls_back_when_host_lacks_plugin_operation(monkeypatch) -> None:
+    """旧宿主无法登记工作时不阻断签到；接入配套宿主后由上层用例验证排空。"""
+
+    from types import SimpleNamespace
+
+    import auto_mas_core.host.core as host_core
+    from signflow.plugin import Plugin
+
+    monkeypatch.setattr(host_core, "ChangeGate", _LegacyChangeGate)
+    saved: list[dict[str, object]] = []
+
+    class _Sign:
+        async def run(self, force: bool = False, *, wait: bool = False):
+            assert force is True
+            assert wait is False
+            return [{"platform": "测试平台", "account": "主号", "status": "成功"}]
+
+    plugin = object.__new__(Plugin)
+    plugin._sign = _Sign()
+    plugin._reports = SimpleNamespace(save=lambda results: saved.extend(results))
+
+    results = asyncio.run(plugin.run_sign_in(force=True))
+
+    assert results == [{"platform": "测试平台", "account": "主号", "status": "成功"}]
+    assert saved == results
+
+
+def test_scheduler_idle_timer_is_not_registered_as_host_work(monkeypatch) -> None:
+    """常驻定时循环在等待下一轮时不能被宿主当成正在执行的工作。"""
+
+    gate = _require_plugin_operation()
+    monkeypatch.setattr("signflow.schedule.seconds_until_next_run", lambda *_: 60)
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(_WaitingPlugin())
+        scheduler.start()
+        try:
+            await asyncio.sleep(0.01)
+            gate.begin("test-sign-scheduler", "wait")
+            assert gate.is_drained
+        finally:
+            if gate.active is not None:
+                gate.abort("test-sign-scheduler")
+            await scheduler.stop()
+
+    asyncio.run(scenario())
+
+
+def test_scheduler_timed_round_registers_host_plugin_operation(monkeypatch) -> None:
+    """定时触发的一轮实际签到要登记给宿主排空，空闲循环本身不登记。"""
+
+    gate = _require_plugin_operation()
+    from types import SimpleNamespace
+
+    from auto_mas_core.host.core import TaskAdmissionClosed
+    from signflow.plugin import Plugin
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    saved = asyncio.Event()
+    delay = {"seconds": 0.0}
+
+    class _TimedSign:
+        async def run(self, force: bool = False, *, wait: bool = False):
+            assert wait is True
+            entered.set()
+            await release.wait()
+            return [
+                {
+                    "platform": "测试平台",
+                    "account": "主号",
+                    "status": "已签到",
+                    "reason": "",
+                }
+            ]
+
+    plugin = object.__new__(Plugin)
+    plugin._sign = _TimedSign()
+    plugin._reports = SimpleNamespace(save=lambda results: saved.set())
+    plugin.sign_settings = lambda: SimpleNamespace(
+        enabled=True, time="08:00", notify=False, run_on_startup=False
+    )
+    monkeypatch.setattr(
+        "signflow.schedule.seconds_until_next_run", lambda *_: delay["seconds"]
+    )
+
+    async def scenario() -> None:
+        scheduler = SignScheduler(plugin)
+        scheduler.start()
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            delay["seconds"] = 60
+            gate.begin("test-sign-scheduler", "wait")
+            assert not gate.is_drained
+            with pytest.raises(TaskAdmissionClosed):
+                async with gate.plugin_operation():
+                    pass
+            release.set()
+            await asyncio.wait_for(saved.wait(), 2)
+            for _ in range(200):
+                if gate.is_drained:
+                    break
+                await asyncio.sleep(0.01)
+            assert gate.is_drained
+        finally:
+            release.set()
+            if gate.active is not None:
+                gate.abort("test-sign-scheduler")
+            await scheduler.stop()
+
+    asyncio.run(scenario())

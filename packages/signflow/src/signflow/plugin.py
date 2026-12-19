@@ -115,7 +115,17 @@ class Plugin(ExtensionPlugin):
         手头那轮跑完，而不是把当天这次机会直接让掉。
         """
 
-        results = await self._sign.run(force=force, wait=wait)
+        from auto_mas_core.host.core import ChangeGate
+
+        # 旧宿主 SDK 还没有插件工作准入时保持原行为，避免配套升级顺序让签到
+        # 整体不可用；配套宿主提供后，只登记这一轮实际签到（含排队等锁），
+        # 不把常驻调度循环算作工作，宿主等待退出时据此先等本轮跑完。
+        plugin_operation = getattr(ChangeGate, "plugin_operation", None)
+        if plugin_operation is None:
+            results = await self._sign.run(force=force, wait=wait)
+        else:
+            async with plugin_operation():
+                results = await self._sign.run(force=force, wait=wait)
         if results:
             self._reports.save(results)
         return results

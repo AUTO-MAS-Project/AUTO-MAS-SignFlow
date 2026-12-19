@@ -53,7 +53,7 @@ def test_manifest_loads_without_diagnostics() -> None:
     assert mounted.revision
     assert "settings" in mounted.pages
     assert {"panel.js", "panel.css"} <= set(mounted._assets)
-    assert [binding.surface for binding in mounted.bindings] == ["settings", "tools"]
+    assert [binding.surface for binding in mounted.bindings] == ["settings"]
 
 
 def test_page_served_at_canonical_url() -> None:
